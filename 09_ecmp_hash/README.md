@@ -12,7 +12,7 @@
           h3 (port 3)
 ```
 
-一个交换机连接三个主机。地址分别是 `10.0.0.1/24`、`10.0.0.2/24` 和 `10.0.0.3/24`，端口编号与主机编号一致。h2 和 h3 是 ECMP 成员，三个主机都可以发送测试流量。
+P4Net 拓扑包含一个交换机和三个主机。地址分别是 `10.0.0.1/24`、`10.0.0.2/24` 和 `10.0.0.3/24`，端口编号与主机编号一致。h2 和 h3 是 ECMP 成员，三个主机都可以发送测试流量。
 
 ## 数据面
 
@@ -64,12 +64,14 @@ IPv4 分片统一将哈希中的两个端口置零，首片也不读取端口，
 
 ## 运行
 
+首次运行时按[快速开始](../README.md#快速开始)在仓库根目录安装 P4Net，再到本目录运行。
+
 ```bash
 sudo ./run.sh
 sudo ./run.sh cli
 ```
 
-CLI 中可运行 `pingall`，三个主机间应全部连通。ECMP 的测试目的地址为 `10.0.0.100` 等非主机地址，测试通过原始报文抓包核对结果。
+在 P4Net 交互环境中运行 `pingall` 可验证三台主机之间的直达路由。ECMP 的测试目的地址为 `10.0.0.100` 等非主机地址，测试通过原始报文抓包核对结果。
 
 默认测试的输出示例：
 
@@ -84,7 +86,7 @@ SUCCESS: 243 ECMP and IPv4 packets follow expected paths and contents
 在仓库根目录运行相关回归测试：
 
 ```bash
-/usr/bin/python3 -m unittest discover -s tests -p test_ecmp.py -v
+venv/bin/python -m unittest discover -s tests -p test_ecmp.py -v
 ```
 
 ## 文件说明

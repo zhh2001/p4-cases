@@ -228,9 +228,10 @@ class ECMPProcessTests(unittest.TestCase):
                 captured[item["receiver"]].append(
                     packets.expected_frame(item["frame"]).hex()
                 )
+        hosts = {name: Mock(interfaces={f"{name}-eth0": None}) for name in captured}
         children = []
 
-        def launch(arguments, **_kwargs):
+        def launch(host, arguments):
             child = Mock(returncode=0)
             child.poll.return_value = 0
             if "receive" in arguments:
@@ -240,17 +241,30 @@ class ECMPProcessTests(unittest.TestCase):
                 reply = {"frames": captured[name]}
             else:
                 manifest = Path(arguments[arguments.index("--frames") + 1])
-                reply = {"sent": len(json.loads(manifest.read_text()))}
+                name = manifest.stem
+                for receiver in hosts:
+                    ready = manifest.parent / f"{receiver}-ready"
+                    self.assertEqual(ready.read_text(), "ready\n")
+                frames = json.loads(manifest.read_text())
+                self.assertEqual(
+                    frames,
+                    [item["frame"].hex() for item in items if item["sender"] == name],
+                )
+                reply = {"sent": len(frames)}
                 if sender_reply is not None:
                     reply = sender_reply
+            self.assertIs(host, hosts[name])
+            self.assertEqual(arguments[arguments.index("--iface") + 1], f"{name}-eth0")
             child.communicate.return_value = (json.dumps(reply), "")
             children.append(child)
             return child
 
         controller, net = Mock(), Mock()
         controller.proc.poll.side_effect = [None, 1 if controller_exit else None]
-        net.get.return_value.popen.side_effect = launch
-        with patch.object(topology.packets, "make_probes", return_value=items), patch(
+        net.host.side_effect = hosts.__getitem__
+        with patch.object(
+            topology.packets, "make_probes", return_value=items
+        ), patch.object(topology, "start_host_probe", side_effect=launch), patch(
             "sys.stdout", new=io.StringIO()
         ):
             result = topology.run_test(net, controller)
@@ -296,9 +310,12 @@ class ECMPProcessTests(unittest.TestCase):
         child, controller, net = Mock(), Mock(), Mock()
         child.poll.return_value = None
         controller.proc.poll.return_value = None
-        net.get.return_value.popen.side_effect = [child, OSError("launch failed")]
-        with patch("sys.stdout", new=io.StringIO()):
+        net.host.return_value.interfaces = {"eth0": None}
+        with patch.object(
+            topology, "start_host_probe", side_effect=[child, OSError("launch failed")]
+        ), patch("sys.stdout", new=io.StringIO()) as output:
             self.assertEqual(topology.run_test(net, controller), 1)
+        self.assertIn("launch failed", output.getvalue())
         child.terminate.assert_called_once()
         child.wait.assert_called_once()
         child.stdout.close.assert_called_once()
@@ -317,26 +334,75 @@ class ECMPProcessTests(unittest.TestCase):
         controller.proc.poll.return_value = 1
         with patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(topology.run_test(net, controller), 1)
-        net.get.assert_not_called()
+        net.host.assert_not_called()
 
     def test_receiver_exit_before_readiness_fails_the_case(self):
         controller, net, child = Mock(), Mock(), Mock()
         controller.proc.poll.return_value = None
         child.poll.return_value = 1
-        net.get.return_value.popen.return_value = child
-        with patch("sys.stdout", new=io.StringIO()):
+        net.host.return_value.interfaces = {"eth0": None}
+        with patch.object(topology, "start_host_probe", return_value=child), patch(
+            "sys.stdout", new=io.StringIO()
+        ) as output:
             self.assertEqual(topology.run_test(net, controller), 1)
+        self.assertIn("packet receivers did not become ready", output.getvalue())
         self.assertEqual(child.stdout.close.call_count, 3)
 
     def test_static_neighbour_configuration_checks_command_status(self):
+        host = Mock(interfaces={"h1-eth0": None})
+        host.exec.return_value = subprocess.CompletedProcess([], 1, b"", b"denied")
         net = Mock()
-        net.get.return_value.pexec.return_value = ("", "denied", 1)
-        with self.assertRaises(RuntimeError):
+        net.host.return_value = host
+        with self.assertRaisesRegex(RuntimeError, r"cannot configure h1: .*denied"):
             topology.populate_arp(net)
-        net.get.return_value.pexec.return_value = ("", "", 0)
-        net.get.return_value.pexec.reset_mock()
+        host.exec.assert_called_once()
+
+    def test_static_neighbours_are_installed_on_each_host_interface(self):
+        hosts = {f"h{i}": Mock(interfaces={f"h{i}-eth0": None}) for i in range(1, 4)}
+        for host in hosts.values():
+            host.exec.return_value = subprocess.CompletedProcess([], 0, b"", b"")
+        net = Mock()
+        net.host.side_effect = hosts.__getitem__
         topology.populate_arp(net)
-        self.assertEqual(net.get.return_value.pexec.call_count, 6)
+        for name, host in hosts.items():
+            neighbours = [
+                [
+                    "ip",
+                    "neigh",
+                    "replace",
+                    f"10.0.0.{i}",
+                    "lladdr",
+                    f"00:00:00:00:00:0{i}",
+                    "nud",
+                    "permanent",
+                    "dev",
+                    f"{name}-eth0",
+                ]
+                for i in range(1, 4)
+                if f"h{i}" != name
+            ]
+            self.assertEqual(
+                [call.args[0] for call in host.exec.call_args_list], neighbours
+            )
+
+    def test_p4net_host_links_match_the_direct_route_ports(self):
+        topo = topology.build_topology()
+        topo.validate()
+        switch = topo.switches["s1"]
+        self.assertEqual(
+            (switch.device_id, switch.grpc_port, switch.thrift_port), (1, 9559, 9090)
+        )
+        self.assertEqual(
+            {name: (host.ip, host.mac) for name, host in topo.hosts.items()},
+            {f"h{i}": (f"10.0.0.{i}/24", f"00:00:00:00:00:0{i}") for i in range(1, 4)},
+        )
+        self.assertEqual(
+            {
+                (link.a.node, link.a.iface_name, link.b.node, link.b.port)
+                for link in topo.links
+            },
+            {(f"h{i}", f"h{i}-eth0", "s1", i) for i in range(1, 4)},
+        )
 
     def test_sender_rejects_invalid_manifests_and_partial_sends(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(

@@ -8,7 +8,7 @@
 
 ## 拓扑和控制器
 
-Case 01~08 使用 `P4NetRuntime(topo, log_dir=...)` 启动 P4Net，并由现有 Go 控制器通过 P4Runtime 安装流水线。`runtime.net` 提供 P4Net 的主机和交换机接口，`start_host_probe` 在主机命名空间内运行探针，`runtime.run_cli()` 打开交互环境。Case 09~14 使用 `NetworkRuntime(topo)` 管理 Mininet。两种运行方式使用相同的控制器启动和就绪检查接口。
+Case 01~09 使用 `P4NetRuntime(topo, log_dir=...)` 启动 P4Net，并由现有 Go 控制器通过 P4Runtime 安装流水线。`runtime.net` 提供 P4Net 的主机和交换机接口，`start_host_probe` 在主机命名空间内运行探针，`runtime.run_cli()` 打开交互环境。Case 10~14 使用 `NetworkRuntime(topo)` 管理 Mininet。两种运行方式使用相同的控制器启动和就绪检查接口。
 
 ```python
 from common.runtime import NetworkRuntime

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mininet topology for Case 09: ECMP hash.
+"""P4Net topology for Case 09: ECMP hash.
 
 One switch, three hosts. Validate TCP and UDP flow affinity, direct
 routes, fragment affinity, IPv4 options, full packet contents and drops.
@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -18,15 +17,13 @@ import tempfile
 import time
 import uuid
 
-from mininet.cli import CLI
-from mininet.log import info, setLogLevel
-from mininet.net import Mininet
-from mininet.topo import Topo
+from p4net import Network
+from p4net.topo import Topology
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-from common.p4switch import P4RuntimeSwitch, reset_port_allocators  # noqa: E402
-from common.runtime import Controller, NetworkRuntime  # noqa: E402
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from common.p4net_runtime import P4NetRuntime, start_host_probe  # noqa: E402
+from common.runtime import Controller, info  # noqa: E402
 
 packets = importlib.import_module("09_ecmp_hash.packets")
 
@@ -39,23 +36,24 @@ def host_mac(n: int) -> str:
     return f"00:00:00:00:00:{n:02d}"
 
 
-class EcmpTopo(Topo):
-    def build(self, **_opts) -> None:
-        sw = self.addSwitch("s1", cls=P4RuntimeSwitch, device_id=1)
-        for i in range(1, 4):
-            self.addHost(f"h{i}", ip=host_ip(i), mac=host_mac(i))
-            self.addLink(f"h{i}", sw)
+def build_topology() -> Topology:
+    topo = Topology()
+    switch = topo.add_switch("s1", device_id=1, grpc_port=9559, thrift_port=9090)
+    for i in range(1, 4):
+        host = topo.add_host(f"h{i}", ip=host_ip(i), mac=host_mac(i))
+        topo.add_link(host, switch, port_b=i)
+    return topo
 
 
 def run_controller(
-    runtime: NetworkRuntime, controller_bin: str, p4info: str, config: str
+    runtime: P4NetRuntime, controller_bin: str, p4info: str, config: str
 ) -> Controller:
     info("*** Launching Go controller\n")
     return runtime.start_controller(
         [
             controller_bin,
             "-addr",
-            "127.0.0.1:9559",
+            runtime.net.switch("s1").bmv2.grpc_address,
             "-p4info",
             p4info,
             "-config",
@@ -68,27 +66,32 @@ def wait_ready(proc: Controller, timeout: float = 15.0) -> bool:
     return proc.wait_ready("ecmp ready", timeout)
 
 
-def populate_arp(net: Mininet) -> None:
+def populate_arp(net: Network) -> None:
     for i in range(1, 4):
-        host = net.get(f"h{i}")
+        host = net.host(f"h{i}")
+        iface = next(iter(host.interfaces))
         for j in range(1, 4):
             if j == i:
                 continue
-            output, error, code = host.pexec(
+            result = host.exec(
                 [
                     "ip",
                     "neigh",
                     "replace",
-                    f"10.0.0.{j}",
+                    host_ip(j).split("/", 1)[0],
                     "lladdr",
                     host_mac(j),
                     "nud",
                     "permanent",
                     "dev",
-                    host.defaultIntf().name,
-                ]
+                    iface,
+                ],
+                check=False,
+                capture_output=True,
             )
-            if code:
+            if result.returncode:
+                output = result.stdout.decode(errors="replace").strip()
+                error = result.stderr.decode(errors="replace").strip()
                 raise RuntimeError(f"cannot configure h{i}: {output} {error}")
 
 
@@ -170,7 +173,7 @@ def check_delivery(probes: list[dict], received: dict[str, list[bytes]]) -> None
             print(f"protocol={protocol}: h2={counts['h2']} h3={counts['h3']}")
 
 
-def run_test(net: Mininet, controller: Controller, n_flows: int = 20) -> int:
+def run_test(net: Network, controller: Controller, n_flows: int = 20) -> int:
     procs = []
     try:
         if controller.proc.poll() is not None:
@@ -181,23 +184,21 @@ def run_test(net: Mininet, controller: Controller, n_flows: int = 20) -> int:
             receivers = {}
             for number in (1, 2, 3):
                 name = f"h{number}"
-                host = net.get(name)
+                host = net.host(name)
                 ready = Path(directory) / f"{name}-ready"
-                proc = host.popen(
+                proc = start_host_probe(
+                    host,
                     [
-                        "python3",
+                        sys.executable,
                         f"{HERE}/probe.py",
                         "receive",
                         "--iface",
-                        host.defaultIntf().name,
+                        next(iter(host.interfaces)),
                         "--prefix",
                         prefix.hex(),
                         "--ready",
                         str(ready),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
                 )
                 procs.append(proc)
                 receivers[name] = (proc, ready)
@@ -216,20 +217,18 @@ def run_test(net: Mininet, controller: Controller, n_flows: int = 20) -> int:
                 sent = [item["frame"] for item in probes if item["sender"] == name]
                 manifest = Path(directory) / f"{name}.json"
                 manifest.write_text(json.dumps([frame.hex() for frame in sent]))
-                host = net.get(name)
-                proc = host.popen(
+                host = net.host(name)
+                proc = start_host_probe(
+                    host,
                     [
-                        "python3",
+                        sys.executable,
                         f"{HERE}/probe.py",
                         "send",
                         "--iface",
-                        host.defaultIntf().name,
+                        next(iter(host.interfaces)),
                         "--frames",
                         str(manifest),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
                 )
                 procs.append(proc)
                 reply = read_probe(proc)
@@ -268,9 +267,7 @@ def main() -> None:
     parser.add_argument("--run-test", action="store_true")
     args = parser.parse_args()
 
-    setLogLevel("info")
-    reset_port_allocators()
-    with NetworkRuntime(EcmpTopo()) as runtime:
+    with P4NetRuntime(build_topology(), log_dir=HERE / "build" / "p4net") as runtime:
         net = runtime.net
         populate_arp(net)
 
@@ -283,7 +280,7 @@ def main() -> None:
         if args.run_test:
             rc = run_test(net, ctrl)
         else:
-            CLI(net)
+            runtime.run_cli()
 
     sys.exit(rc)
 
