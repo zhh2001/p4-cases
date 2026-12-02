@@ -88,7 +88,11 @@ class RunHelpersTests(unittest.TestCase):
         )
         fake_compiler.chmod(0o755)
         fake_topology.chmod(0o755)
+        fixture_python = fixture / "venv/bin/python"
+        fixture_python.parent.mkdir(parents=True)
+        fixture_python.symlink_to(fake_topology)
         environment = dict(os.environ, PATH=f"{commands}:{os.environ['PATH']}")
+        environment.pop("P4NET_PYTHON", None)
         for case, stem, options in (
             ("07_meter", "indirect_meter", []),
             ("08_counter", "indirect_counter", []),

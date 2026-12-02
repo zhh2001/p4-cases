@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Mininet topology for Case 07: meter-based policing.
-
-Single switch with two hosts. All packets default to egress port 2,
-so h1 (port 1) always tries to send to h2 (port 2). The meter is
-armed for src MAC aa:aa:aa:aa:aa:aa; other src MACs skip the meter
-and pass unconditionally.
-"""
+"""Run the indirect meter and verify policing on a two-host P4Net topology."""
 
 from __future__ import annotations
 
@@ -13,7 +7,6 @@ import argparse
 from collections import Counter
 import json
 import math
-import os
 from pathlib import Path
 import struct
 import subprocess
@@ -22,14 +15,14 @@ import tempfile
 import time
 import uuid
 
-from mininet.cli import CLI
-from mininet.log import info, setLogLevel
-from mininet.topo import Topo
+from p4net import Network
+from p4net.network import RunningHost
+from p4net.topo import Topology
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-from common.p4switch import P4RuntimeSwitch  # noqa: E402
-from common.runtime import Controller, NetworkRuntime  # noqa: E402
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from common.p4net_runtime import P4NetRuntime, start_host_probe  # noqa: E402
+from common.runtime import Controller, info  # noqa: E402
 
 METERED_MAC = "aa:aa:aa:aa:aa:aa"
 UNMETERED_MAC = "02:bb:bb:bb:bb:bb"
@@ -40,24 +33,25 @@ PBURST = 10
 MAX_BURST_SECONDS = 0.5
 
 
-class MeterTopo(Topo):
-    def build(self, **_opts) -> None:
-        sw = self.addSwitch("s1", cls=P4RuntimeSwitch, device_id=1)
-        h1 = self.addHost("h1", ip="10.0.0.1/24", mac="00:00:00:00:00:01")
-        h2 = self.addHost("h2", ip="10.0.0.2/24", mac="00:00:00:00:00:02")
-        self.addLink(h1, sw)
-        self.addLink(h2, sw)
+def build_topology() -> Topology:
+    topo = Topology()
+    switch = topo.add_switch("s1", device_id=1, grpc_port=9559, thrift_port=9090)
+    h1 = topo.add_host("h1", ip="10.0.0.1/24", mac="00:00:00:00:00:01")
+    h2 = topo.add_host("h2", ip="10.0.0.2/24", mac="00:00:00:00:00:02")
+    topo.add_link(h1, switch, port_b=1)
+    topo.add_link(h2, switch, port_b=2)
+    return topo
 
 
 def run_controller(
-    runtime: NetworkRuntime, controller_bin: str, p4info: str, config: str
+    runtime: P4NetRuntime, controller_bin: str, p4info: str, config: str
 ) -> Controller:
     info("*** Launching Go controller\n")
     return runtime.start_controller(
         [
             controller_bin,
             "-addr",
-            "127.0.0.1:9559",
+            runtime.net.switch("s1").bmv2.grpc_address,
             "-p4info",
             p4info,
             "-config",
@@ -86,10 +80,7 @@ def main() -> None:
     parser.add_argument("--run-test", action="store_true")
     args = parser.parse_args()
 
-    setLogLevel("info")
-    with NetworkRuntime(MeterTopo()) as runtime:
-        net = runtime.net
-
+    with P4NetRuntime(build_topology(), log_dir=HERE / "build" / "p4net") as runtime:
         ctrl = run_controller(runtime, args.controller, args.p4info, args.config)
         if not wait_controller_ready(ctrl):
             print("!!! controller did not reach ready state")
@@ -97,9 +88,9 @@ def main() -> None:
 
         rc = 0
         if args.run_test:
-            rc = run_test(net, ctrl)
+            rc = run_test(runtime.net, ctrl)
         else:
-            CLI(net)
+            runtime.run_cli()
 
     sys.exit(rc)
 
@@ -200,28 +191,32 @@ def stop_probe(proc: subprocess.Popen) -> None:
 
 
 def run_burst(
-    sender, receiver, source: str, marker: bytes, phase: int, count: int, limited: bool
+    sender: RunningHost,
+    receiver: RunningHost,
+    source: str,
+    marker: bytes,
+    phase: int,
+    count: int,
+    limited: bool,
 ) -> str:
     procs = []
     try:
         frames = make_frames(source, marker, phase, count)
         with tempfile.TemporaryDirectory(prefix="p4-meter-") as directory:
             ready = Path(directory) / "ready"
-            capture = receiver.popen(
+            capture = start_host_probe(
+                receiver,
                 [
-                    "python3",
+                    sys.executable,
                     f"{HERE}/test.py",
                     "receive",
                     "--iface",
-                    receiver.defaultIntf().name,
+                    next(iter(receiver.interfaces)),
                     "--source",
                     source,
                     "--ready",
                     str(ready),
                 ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
             )
             procs.append(capture)
             deadline = time.monotonic() + 2
@@ -231,19 +226,17 @@ def run_burst(
                 time.sleep(0.02)
             manifest = Path(directory) / "frames.json"
             manifest.write_text(json.dumps([frame.hex() for frame in frames]))
-            transmit = sender.popen(
+            transmit = start_host_probe(
+                sender,
                 [
-                    "python3",
+                    sys.executable,
                     f"{HERE}/test.py",
                     "send",
                     "--iface",
-                    sender.defaultIntf().name,
+                    next(iter(sender.interfaces)),
                     "--frames",
                     str(manifest),
                 ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
             )
             procs.append(transmit)
             sent = read_probe(transmit)
@@ -254,9 +247,9 @@ def run_burst(
             stop_probe(proc)
 
 
-def run_test(net, ctrl: Controller | None = None) -> int:
+def run_test(net: Network, ctrl: Controller | None = None) -> int:
     try:
-        h1, h2 = net.get("h1"), net.get("h2")
+        h1, h2 = net.host("h1"), net.host("h2")
         marker = uuid.uuid4().bytes[:8]
         phases = [
             ("unmetered-before", UNMETERED_MAC, 30, False),

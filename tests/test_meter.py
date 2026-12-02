@@ -3,6 +3,7 @@
 import importlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -184,9 +185,82 @@ class ProcessTests(unittest.TestCase):
 
     def test_process_launch_failure_makes_the_case_fail(self):
         net = Mock()
-        net.get.return_value.popen.side_effect = OSError("capture launch failed")
-        with patch("sys.stdout", new=io.StringIO()):
+        net.host.return_value.interfaces = {"h2-eth0": None}
+        with patch.object(
+            topology, "start_host_probe", side_effect=OSError("capture launch failed")
+        ), patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(topology.run_test(net), 1)
+
+    def test_p4net_links_keep_the_meter_ingress_and_egress(self):
+        topo = topology.build_topology()
+        topo.validate()
+        switch = topo.switches["s1"]
+        self.assertEqual(
+            (switch.device_id, switch.grpc_port, switch.thrift_port), (1, 9559, 9090)
+        )
+        self.assertEqual(
+            {name: (host.ip, host.mac) for name, host in topo.hosts.items()},
+            {
+                "h1": ("10.0.0.1/24", "00:00:00:00:00:01"),
+                "h2": ("10.0.0.2/24", "00:00:00:00:00:02"),
+            },
+        )
+        self.assertEqual(
+            {
+                (link.a.node, link.a.iface_name, link.b.node, link.b.port)
+                for link in topo.links
+            },
+            {
+                ("h1", "h1-eth0", "s1", 1),
+                ("h2", "h2-eth0", "s1", 2),
+            },
+        )
+
+    def test_burst_starts_capture_on_receiver_before_sending(self):
+        frames = topology.make_frames(topology.UNMETERED_MAC, bytes(8), 0, 1)
+        sender = Mock(interfaces={"h1-eth0": None})
+        receiver = Mock(interfaces={"h2-eth0": None})
+        capture, transmit = Mock(returncode=0), Mock(returncode=0)
+        capture.poll.return_value = transmit.poll.return_value = 0
+        capture.communicate.return_value = (
+            json.dumps(
+                {
+                    "frames": [{"frame": frames[0].hex(), "at": 100.002}],
+                }
+            ),
+            "",
+        )
+        transmit.communicate.return_value = (
+            '{"sent": 1, "started": 100, "finished": 100.001}',
+            "",
+        )
+        ready = None
+
+        def launch(host, command):
+            nonlocal ready
+            iface = command[command.index("--iface") + 1]
+            if command[2] == "receive":
+                self.assertIs(host, receiver)
+                self.assertEqual(iface, "h2-eth0")
+                ready = Path(command[command.index("--ready") + 1])
+                ready.write_text("ready\n")
+                return capture
+            self.assertIs(host, sender)
+            self.assertEqual(iface, "h1-eth0")
+            self.assertEqual(ready.read_text(), "ready\n")
+            manifest = Path(command[command.index("--frames") + 1])
+            self.assertEqual(json.loads(manifest.read_text()), [frames[0].hex()])
+            return transmit
+
+        with patch.object(topology, "start_host_probe", side_effect=launch) as start:
+            result = topology.run_burst(
+                sender, receiver, topology.UNMETERED_MAC, bytes(8), 0, 1, False
+            )
+        self.assertEqual(start.call_count, 2)
+        self.assertEqual(result, "received=1/1, expected=1, burst=0.002000s")
+        for child in (capture, transmit):
+            child.stdout.close.assert_called_once()
+            child.stderr.close.assert_called_once()
 
     def test_controller_exit_cannot_pass(self):
         ctrl = Mock()

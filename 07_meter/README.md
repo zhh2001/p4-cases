@@ -47,14 +47,14 @@ apply {
 
 ## 文件
 
-| 文件                 | 作用                                     |
-| -------------------- | ---------------------------------------- |
-| `indirect_meter.p4`  | 按索引执行计量，按颜色过滤               |
-| `direct_meter.p4`    | 展示直接计量器与表项绑定                 |
-| `controller/main.go` | 安装表项，校验参数并写入、读回计量配置   |
-| `topology.py`        | 创建拓扑，验证突发、丢包和令牌恢复       |
-| `test.py`            | 使用原始套接字发送和捕获完整帧，记录时间 |
-| `run.sh`             | 编译并启动测试或交互模式                 |
+| 文件                 | 作用                                      |
+| -------------------- | ----------------------------------------- |
+| `indirect_meter.p4`  | 按索引执行计量，按颜色过滤                |
+| `direct_meter.p4`    | 展示直接计量器与表项绑定                  |
+| `controller/main.go` | 安装表项，校验参数并写入、读回计量配置    |
+| `topology.py`        | 创建 P4Net 拓扑，验证突发、丢包和令牌恢复 |
+| `test.py`            | 使用原始套接字发送和捕获完整帧，记录时间  |
+| `run.sh`             | 编译并启动测试或交互模式                  |
 
 ## Go 控制器
 
@@ -78,6 +78,8 @@ if err := checkMeterConfig(entries, meterConfig); err != nil {
 SDK 的 `meter.NewReader` 同时提供 Read 和 Write。Write 使用 P4Runtime 的 `MeterEntry` MODIFY，Read 返回配置，不返回实时令牌余额或报文颜色。
 
 ## 运行和验证
+
+首次运行时按[快速开始](../README.md#快速开始)在仓库根目录安装 P4Net。
 
 ```bash
 cd 07_meter
@@ -113,16 +115,16 @@ unmetered-after: received=30/30, expected=30, burst=0.006282s
 SUCCESS: unmetered delivery, burst policing and token refill match expectations
 ```
 
-交互模式使用同一组计量配置：
+P4Net 交互模式使用同一组间接计量配置。
 
 ```bash
 sudo ./run.sh cli
 ```
 
-在仓库根目录执行无需交换机的测试：
+回归测试在仓库根目录运行，无需启动交换机。
 
 ```bash
-/usr/bin/python3 -m unittest discover -s tests -p test_meter.py -v
+venv/bin/python -m unittest discover -s tests -p test_meter.py -v
 go test ./07_meter/controller
 ```
 
