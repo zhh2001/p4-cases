@@ -10,7 +10,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 packets = importlib.import_module("04_l2_broadcast_switch.packets")
 topology = importlib.import_module("04_l2_broadcast_switch.topology")
@@ -197,11 +197,12 @@ class BroadcastL2ARPTests(unittest.TestCase):
     def setUp(self):
         self.net = Mock()
         self.nodes = {f"h{number}": Mock() for number in range(1, 5)}
-        self.net.get.side_effect = self.nodes.__getitem__
+        self.net.host.side_effect = self.nodes.__getitem__
         self.entries = {}
         for number in range(1, 5):
             name = f"h{number}"
-            self.nodes[name].defaultIntf.return_value.name = f"{name}-eth0"
+            self.nodes[name].name = name
+            self.nodes[name].interfaces = {f"{name}-eth0": None}
             self.entries[name] = [
                 {
                     "dst": packets.host_ip(peer),
@@ -216,7 +217,9 @@ class BroadcastL2ARPTests(unittest.TestCase):
 
     def set_replies(self):
         for name, entries in self.entries.items():
-            self.nodes[name].pexec.return_value = (json.dumps(entries), "", 0)
+            self.nodes[name].exec.return_value = subprocess.CompletedProcess(
+                [], 0, stdout=json.dumps(entries).encode(), stderr=b""
+            )
 
     def test_every_dynamic_peer_is_required_with_its_mac_and_interface(self):
         for state in ("REACHABLE", "STALE", "DELAY", "PROBE"):
@@ -225,9 +228,12 @@ class BroadcastL2ARPTests(unittest.TestCase):
                     item["state"] = [state]
                     item["lladdr"] = item["lladdr"].upper()
             self.set_replies()
-            topology.check_arp(self.net, 4)
+            for number, host in enumerate(self.nodes.values(), 1):
+                topology.check_arp(host, number, 4)
         for node in self.nodes.values():
-            node.pexec.assert_called_with(["ip", "-j", "neigh", "show"])
+            node.exec.assert_called_with(
+                ["ip", "-j", "neigh", "show"], check=False, capture_output=True
+            )
 
     def test_missing_duplicate_or_invalid_neighbours_fail(self):
         pristine = copy.deepcopy(self.entries)
@@ -264,7 +270,7 @@ class BroadcastL2ARPTests(unittest.TestCase):
                     first[key] = value
                 self.set_replies()
                 with self.assertRaises(RuntimeError):
-                    topology.check_arp(self.net, 4)
+                    topology.check_arp(self.nodes["h1"], 1, 4)
 
     def test_failed_commands_and_invalid_json_fail(self):
         for output, code in (
@@ -275,44 +281,66 @@ class BroadcastL2ARPTests(unittest.TestCase):
             ("[false]", 0),
             ("invalid", 0),
         ):
-            self.nodes["h1"].pexec.return_value = (output, "", code)
+            self.nodes["h1"].exec.return_value = subprocess.CompletedProcess(
+                [], code, stdout=output.encode(), stderr=b""
+            )
             with self.assertRaises(RuntimeError):
-                topology.check_arp(self.net, 4)
+                topology.check_arp(self.nodes["h1"], 1, 4)
 
-    def test_arp_is_flushed_before_ping_and_read_before_raw_probes(self):
+    def test_arp_is_flushed_before_ping_and_read_after_each_source(self):
         ctrl = Mock()
         ctrl.proc.poll.return_value = None
         events = []
+
+        def flush(command, **_opts):
+            events.append("flush")
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+
         for node in self.nodes.values():
-            node.pexec.side_effect = lambda command: (
-                events.append("flush") or "",
-                "",
-                0,
-            )
-        self.net.pingAll.side_effect = lambda **_opts: events.append("ping") or 0
-        with patch.object(topology, "configure_test_interfaces"), patch.object(
-            topology, "check_arp", side_effect=lambda *_args: events.append("arp")
+            node.exec.side_effect = flush
+        self.net.ping.side_effect = lambda src, dst, **_opts: (
+            events.append(f"ping {src} {dst}") or True
+        )
+        with patch.object(
+            topology,
+            "check_arp",
+            side_effect=lambda host, *_args: events.append(f"arp {host.name}"),
         ), patch.object(
             topology, "run_probes", side_effect=lambda *_args: events.append("probes")
         ), patch(
             "sys.stdout", new=io.StringIO()
         ):
             self.assertEqual(topology.run_test(self.net, ctrl), 0)
-        self.assertEqual(events, ["flush"] * 4 + ["ping", "arp", "probes"])
+        expected = ["flush"] * 4
+        for src in self.nodes:
+            expected.extend(f"ping {src} {dst}" for dst in self.nodes if dst != src)
+            expected.append(f"arp {src}")
+        self.assertEqual(events, [*expected, "probes"])
+        for name, node in self.nodes.items():
+            node.exec.assert_called_once_with(
+                ["ip", "neigh", "flush", "dev", f"{name}-eth0"],
+                check=False,
+                capture_output=True,
+            )
 
     def test_failed_flush_or_arp_validation_prevents_probe_success(self):
         ctrl = Mock()
         ctrl.proc.poll.return_value = None
-        self.nodes["h1"].pexec.return_value = ("", "denied", 1)
-        with patch.object(topology, "configure_test_interfaces"), patch.object(
-            topology, "run_probes"
-        ) as run, patch("sys.stdout", new=io.StringIO()):
+        self.nodes["h1"].exec.return_value = subprocess.CompletedProcess(
+            [], 1, stdout=b"", stderr=b"denied"
+        )
+        with patch.object(topology, "run_probes") as run, patch(
+            "sys.stdout", new=io.StringIO()
+        ):
             self.assertEqual(topology.run_test(self.net, ctrl), 1)
             run.assert_not_called()
+            self.net.ping.assert_not_called()
         for node in self.nodes.values():
-            node.pexec.return_value = ("", "", 0)
-        self.net.pingAll.return_value = 0
-        with patch.object(topology, "configure_test_interfaces"), patch.object(
+            node.exec.return_value = subprocess.CompletedProcess(
+                [], 0, stdout=b"", stderr=b""
+            )
+        self.net.ping.return_value = True
+        with patch.object(
             topology, "check_arp", side_effect=RuntimeError("ARP incomplete")
         ), patch.object(topology, "run_probes") as run, patch(
             "sys.stdout", new=io.StringIO()
@@ -385,17 +413,43 @@ class BroadcastL2CaptureTests(unittest.TestCase):
 
 
 class BroadcastL2ProcessTests(unittest.TestCase):
+    def test_sender_applies_interval_after_each_frame(self):
+        frame = packets.make_probes(PREFIX)[0]["frame"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "frames.json"
+            path.write_text(json.dumps([frame.hex()] * 2))
+            with patch.object(probe.socket, "socket") as factory, patch.object(
+                probe.time, "sleep"
+            ) as sleep, patch("sys.stdout", new=io.StringIO()):
+                sock = factory.return_value.__enter__.return_value
+                sock.send.return_value = len(frame)
+                probe.send_frames("iface", str(path), interval=0.004)
+                self.assertEqual(sock.send.call_args_list, [call(frame), call(frame)])
+                self.assertEqual(sleep.call_args_list, [call(0.004), call(0.004)])
+
     def test_all_receivers_start_before_sending_and_send_counts_are_required(self):
-        probes = packets.make_probes(PREFIX)
-        for mode in ("complete", "short", "extra", "boolean", "missing", "exited"):
+        for mode in (
+            "complete",
+            "short",
+            "extra",
+            "boolean",
+            "missing",
+            "exited",
+            "batched",
+        ):
             with self.subTest(mode=mode):
+                n_hosts = 5 if mode == "batched" else 4
+                probes = packets.make_probes(PREFIX, n_hosts)
                 net, ctrl = Mock(), Mock()
                 ctrl.proc.poll.side_effect = [None, 1 if mode == "exited" else None]
                 events, children = [], []
 
-                def launch(command, **_opts):
+                def launch(_host, command):
                     role = command[2]
                     name = command[command.index("--iface") + 1].split("-")[0]
+                    if mode == "batched" and role == "send" and name == "h5":
+                        children[n_hosts].stdout.close.assert_called_once()
+                        children[0].stdout.close.assert_not_called()
                     events.append(role)
                     child = Mock(returncode=0)
                     child.poll.return_value = 0
@@ -422,17 +476,16 @@ class BroadcastL2ProcessTests(unittest.TestCase):
                     children.append(child)
                     return child
 
-                nodes = {f"h{number}": Mock() for number in range(1, 5)}
-                net.get.side_effect = nodes.__getitem__
-                for name, node in nodes.items():
-                    node.defaultIntf.return_value.name = f"{name}-eth0"
-                    node.popen.side_effect = launch
-                if mode == "complete":
-                    topology.run_probes(net, ctrl, PREFIX, probes)
-                else:
-                    with self.assertRaises(RuntimeError):
-                        topology.run_probes(net, ctrl, PREFIX, probes)
-                self.assertEqual(events, ["receive"] * 4 + ["send"] * 4)
+                net.host.side_effect = lambda name: Mock(
+                    interfaces={f"{name}-eth0": None}
+                )
+                with patch.object(topology, "start_host_probe", side_effect=launch):
+                    if mode in ("complete", "batched"):
+                        topology.run_probes(net, ctrl, PREFIX, probes, n_hosts)
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            topology.run_probes(net, ctrl, PREFIX, probes, n_hosts)
+                self.assertEqual(events, ["receive"] * n_hosts + ["send"] * n_hosts)
                 for child in children:
                     child.stdout.close.assert_called_once()
                     child.stderr.close.assert_called_once()
@@ -441,10 +494,11 @@ class BroadcastL2ProcessTests(unittest.TestCase):
         net, ctrl, child = Mock(), Mock(), Mock(returncode=9)
         ctrl.proc.poll.return_value = None
         child.poll.return_value = 9
-        net.get.return_value.popen.return_value = child
-        with self.assertRaisesRegex(RuntimeError, "receivers did not become ready"):
-            topology.run_probes(net, ctrl, PREFIX, packets.make_probes(PREFIX))
-        self.assertEqual(net.get.return_value.popen.call_count, 4)
+        net.host.side_effect = lambda name: Mock(interfaces={f"{name}-eth0": None})
+        with patch.object(topology, "start_host_probe", return_value=child) as launch:
+            with self.assertRaisesRegex(RuntimeError, "receivers did not become ready"):
+                topology.run_probes(net, ctrl, PREFIX, packets.make_probes(PREFIX))
+        self.assertEqual(launch.call_count, 4)
         self.assertEqual(child.stdout.close.call_count, 4)
 
     def test_failed_probes_bad_json_and_timeouts_cannot_mean_zero_packets(self):
@@ -473,9 +527,12 @@ class BroadcastL2ProcessTests(unittest.TestCase):
         net, ctrl, child = Mock(), Mock(), Mock()
         ctrl.proc.poll.return_value = None
         child.poll.return_value = None
-        net.get.return_value.popen.side_effect = [child, OSError("launch failed")]
-        with self.assertRaises(OSError):
-            topology.run_probes(net, ctrl, PREFIX, [])
+        net.host.side_effect = lambda name: Mock(interfaces={f"{name}-eth0": None})
+        with patch.object(
+            topology, "start_host_probe", side_effect=[child, OSError("launch failed")]
+        ):
+            with self.assertRaises(OSError):
+                topology.run_probes(net, ctrl, PREFIX, [])
         child.terminate.assert_called_once()
         child.wait.assert_called_once()
         child.stdin.close.assert_called_once()
@@ -494,44 +551,58 @@ class BroadcastL2ProcessTests(unittest.TestCase):
         ctrl.proc.poll.return_value = 1
         with patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(topology.run_test(net, ctrl), 1)
-        net.get.assert_not_called()
+        net.host.assert_not_called()
+        net.ping.assert_not_called()
         ctrl.proc.poll.return_value = None
-        net.get.return_value.pexec.return_value = ("", "", 0)
-        for dropped in (0, 0.1, False, None, float("nan"), float("inf")):
-            net.pingAll.return_value = dropped
-            with patch.object(topology, "configure_test_interfaces"), patch.object(
-                topology, "run_probes"
-            ), patch.object(topology, "check_arp"), patch(
-                "sys.stdout", new=io.StringIO()
-            ):
-                self.assertEqual(
-                    topology.run_test(net, ctrl),
-                    0 if type(dropped) is int and dropped == 0 else 1,
-                )
+        net.host.return_value.interfaces = {"eth0": None}
+        net.host.return_value.exec.return_value = subprocess.CompletedProcess(
+            [], 0, stdout=b"", stderr=b""
+        )
+        for reply, expected_status in ((True, 0), (False, 1), (1, 1), (None, 1)):
+            with self.subTest(reply=reply):
+                net.ping.reset_mock()
+                net.ping.return_value = reply
+                with patch.object(topology, "run_probes") as run, patch.object(
+                    topology, "check_arp"
+                ) as read, patch("sys.stdout", new=io.StringIO()):
+                    self.assertEqual(topology.run_test(net, ctrl), expected_status)
+                if expected_status:
+                    net.ping.assert_called_once_with("h1", "h2", count=1, timeout=3)
+                    read.assert_not_called()
+                    run.assert_not_called()
+                else:
+                    self.assertEqual(net.ping.call_count, 12)
+                    self.assertEqual(read.call_count, 4)
         net.reset_mock()
-        with patch.object(topology, "configure_test_interfaces"), patch.object(
-            topology, "run_probes"
-        ), patch("sys.stdout", new=io.StringIO()):
+        with patch.object(topology, "run_probes"), patch.object(
+            topology, "check_arp"
+        ) as read, patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(topology.run_test(net, ctrl, 1), 0)
-        net.pingAll.assert_not_called()
+        net.ping.assert_not_called()
+        read.assert_not_called()
 
-    def test_interface_changes_are_checked_and_exclude_loopback(self):
-        net = Mock()
-        nodes = {name: Mock() for name in ("h1", "h2", "h3", "h4", "s1")}
-        net.get.side_effect = nodes.__getitem__
-        for name, node in nodes.items():
-            interfaces = [Mock(), Mock()]
-            interfaces[0].name, interfaces[1].name = "lo", f"{name}-eth0"
-            node.intfList.return_value = interfaces
-            node.pexec.return_value = ("", "", 0)
-        topology.configure_test_interfaces(net, 4)
-        for name, node in nodes.items():
-            node.pexec.assert_called_once_with(
-                ["sysctl", "-q", "-w", f"net.ipv6.conf.{name}-eth0.disable_ipv6=1"]
-            )
-        nodes["h1"].pexec.return_value = ("", "denied", 1)
-        with self.assertRaises(RuntimeError):
-            topology.configure_test_interfaces(net, 4)
+    def test_topology_preserves_host_addresses_and_switch_ports(self):
+        for n_hosts in (1, 4, 12, 128):
+            with self.subTest(n_hosts=n_hosts):
+                topo = topology.build_topology(n_hosts)
+                topo.validate()
+                self.assertEqual(len(topo.hosts), n_hosts)
+                self.assertEqual(len(topo.links), n_hosts)
+                switch = topo.switches["s1"]
+                self.assertEqual(
+                    (switch.device_id, switch.grpc_port, switch.thrift_port),
+                    (1, 9559, 9090),
+                )
+                for number, link in enumerate(topo.links, 1):
+                    name = f"h{number}"
+                    host = topo.hosts[name]
+                    self.assertEqual(host.ip, f"10.0.0.{number}/24")
+                    self.assertEqual(host.mac, f"00:00:00:00:00:{number:02x}")
+                    self.assertIsNone(host.ip6)
+                    self.assertEqual(
+                        (link.a.node, link.a.iface_name), (name, f"{name}-eth0")
+                    )
+                    self.assertEqual((link.b.node, link.b.port), ("s1", number))
 
     def test_bad_manifests_and_partial_sends_fail(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(

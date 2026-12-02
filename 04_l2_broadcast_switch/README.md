@@ -33,38 +33,38 @@
 
 ## 文件
 
-| 文件                                                       | 作用                                            |
-| ---------------------------------------------------------- | ----------------------------------------------- |
-| `main.p4`                                                  | 单播匹配、入端口过滤、复制组选择和解析检查      |
-| `controller/main.go`                                       | 安装 pipeline、单播表项、PRE 复制组和选择表项   |
-| `topology.py`                                              | 创建拓扑、管理控制器、检查动态 ARP 和完整报文   |
-| `packets.py`                                               | 生成逐方向单播、泛洪和丢弃测试报文              |
-| `probe.py`                                                 | 发送原始帧并捕获完整报文                        |
-| `run.sh`                                                   | 编译并启动案例                                  |
-| `controller/main_test.go`、`../tests/test_broadcast_l2.py` | 地址、复制组、ARP、报文证据和失败处理的回归测试 |
+| 文件                                                       | 作用                                                 |
+| ---------------------------------------------------------- | ---------------------------------------------------- |
+| `main.p4`                                                  | 单播匹配、入端口过滤、复制组选择和解析检查           |
+| `controller/main.go`                                       | 安装 pipeline、单播表项、PRE 复制组和选择表项        |
+| `topology.py`                                              | 创建 P4Net 拓扑、管理控制器、检查动态 ARP 和完整报文 |
+| `packets.py`                                               | 生成逐方向单播、泛洪和丢弃测试报文                   |
+| `probe.py`                                                 | 发送原始帧并捕获完整报文                             |
+| `run.sh`                                                   | 编译并启动案例                                       |
+| `controller/main_test.go`、`../tests/test_broadcast_l2.py` | 地址、复制组、ARP、报文证据和失败处理的回归测试      |
 
 ## 运行
 
-在案例目录执行：
+首次运行时按[快速开始](../README.md#快速开始)在仓库根目录安装 P4Net。进入案例目录后，可以执行自动测试或启动 P4Net 交互环境。
 
 ```bash
 sudo ./run.sh
 sudo ./run.sh cli
 ```
 
-默认模式检查动态 ARP、主机互通和完整报文。CLI 模式安装相同的转发表和复制组，可手动执行 `pingall`。
+默认模式检查动态 ARP、主机互通和完整报文。CLI 模式安装相同的转发表和复制组，可在 `p4net>` 中执行 `pingall`，再用 `h1 cmd ip neigh show dev h1-eth0` 查看解析结果。
 
-先通过 `run.sh` 生成编译产物，也可以指定主机数量：
+用 `run.sh` 生成编译产物后，可以直接指定主机数量。
 
 ```bash
-sudo /usr/bin/python3 topology.py --n-hosts 12 --run-test \
+sudo ../venv/bin/python topology.py --n-hosts 12 --run-test \
     --p4info build/main.p4info.txt --config build/main.json \
     --controller bin/controller
 ```
 
 ## 自动化验证
 
-测试先清空每台主机的邻居缓存，再运行 `pingAll`，检查全部对端是否解析为正确的 MAC，并确认邻居记录由动态 ARP 产生。
+测试先清空每台主机的邻居缓存。每台主机依次向所有对端发送 IPv4 ping，随后立即读回该主机的邻居表，确认全部对端通过动态 ARP 解析为正确的 MAC。
 
 四主机报文测试发送 300 帧，预期交付 692 个完整副本，丢弃 16 帧，每台主机应收到 173 帧。其中 80 个副本来自已知单播，612 个副本来自未知单播、广播和组播的泛洪。每份泛洪报文必须到达所有其他主机各一次，入端口不得收到回送。
 
@@ -77,12 +77,12 @@ L2 probes: sent=300 delivered=692 dropped=16
 SUCCESS: L2 unicast, flooding and dynamic ARP validated
 ```
 
-其他主机数量按相同规则生成报文，单主机跳过 `pingAll`，检查全部 66 帧均未返回。探针失败、ARP 配置或读取失败、控制器退出都会使测试失败，并清理本次启动的进程。
+其他主机数量按相同规则生成报文。发送探针按最大泛洪复制数控制发送速率，所有接收探针同时监听。单主机拓扑跳过 `pingall`，检查全部 66 帧均未返回。探针失败、邻居缓存清理或读取失败、控制器退出都会使测试失败，并清理本次启动的进程。
 
-从仓库根目录运行回归测试：
+回归测试在仓库根目录运行。
 
 ```bash
-/usr/bin/python3 -m unittest discover -s tests -p test_broadcast_l2.py -v
+venv/bin/python -m unittest discover -s tests -p test_broadcast_l2.py -v
 go test ./04_l2_broadcast_switch/controller
 ```
 

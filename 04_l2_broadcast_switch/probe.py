@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 import socket
 import struct
@@ -37,7 +38,9 @@ def restore_vlan(frame: bytes, ancillary: list, flags: int) -> bytes:
     return frame
 
 
-def send_frames(iface: str, filename: str) -> None:
+def send_frames(iface: str, filename: str, interval: float = 0.001) -> None:
+    if not math.isfinite(interval) or interval < 0:
+        raise ValueError("send interval must be finite and nonnegative")
     values = json.loads(Path(filename).read_text())
     if (
         not isinstance(values, list)
@@ -53,7 +56,7 @@ def send_frames(iface: str, filename: str) -> None:
         for frame in frames:
             if sock.send(frame) != len(frame):
                 raise RuntimeError("incomplete Ethernet frame send")
-            time.sleep(0.001)
+            time.sleep(interval)
     print(json.dumps({"sent": len(frames)}), flush=True)
 
 
@@ -87,6 +90,7 @@ def main() -> None:
     send = commands.add_parser("send")
     send.add_argument("--iface", required=True)
     send.add_argument("--frames", required=True)
+    send.add_argument("--interval", type=float, default=0.001)
     receive = commands.add_parser("receive")
     receive.add_argument("--iface", required=True)
     receive.add_argument("--prefix", required=True)
@@ -94,7 +98,7 @@ def main() -> None:
     receive.add_argument("--ready", required=True)
     args = parser.parse_args()
     if args.command == "send":
-        send_frames(args.iface, args.frames)
+        send_frames(args.iface, args.frames, args.interval)
     else:
         receive_frames(args.iface, args.prefix, args.seconds, args.ready)
 
