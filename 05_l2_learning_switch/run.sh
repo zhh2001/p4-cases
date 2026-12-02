@@ -2,7 +2,7 @@
 # Case 05: L2 learning switch (digest variant).
 #
 #   sudo ./run.sh        # verify MAC tables, ping and packet delivery
-#   sudo ./run.sh cli    # drop into mininet CLI after bring-up
+#   sudo ./run.sh cli    # open the P4Net shell
 
 set -euo pipefail
 
@@ -12,7 +12,7 @@ REPO_ROOT="$(cd "${CASE_DIR}/.." && pwd)"
 # shellcheck source=/dev/null
 source "${REPO_ROOT}/common/run_helpers.sh"
 require_root
-trap_cleanup
+require_p4net_python "${REPO_ROOT}"
 
 compile_p4 "${CASE_DIR}/main_digest.p4"
 
@@ -27,8 +27,8 @@ if [[ "${MODE}" == "test" ]]; then
     EXTRA+=(--run-test)
 fi
 
-log "Starting mininet + controller + (optional) learning validation"
-start_topology "${CASE_DIR}/topology.py" \
+log "Starting P4Net and the Go controller"
+exec "${P4NET_PYTHON}" "${CASE_DIR}/topology.py" \
     --p4info "${BUILD_DIR}/main_digest.p4info.txt" \
     --config "${BUILD_DIR}/main_digest.json" \
     --controller "${BIN_DIR}/controller" \

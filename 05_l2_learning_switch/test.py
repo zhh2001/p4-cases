@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send and capture labelled Ethernet frames inside Mininet hosts."""
+"""Send and capture labelled Ethernet frames inside host namespaces."""
 
 from __future__ import annotations
 

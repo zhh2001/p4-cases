@@ -1,6 +1,7 @@
 """Check learning readback and packet evidence without requiring root."""
 
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
@@ -45,12 +46,18 @@ def table_dump(source, entries=()):
 
 
 def network():
-    hosts = [
-        SimpleNamespace(name="h1", MAC=lambda: SRC),
-        SimpleNamespace(name="h2", MAC=lambda: DST),
-    ]
+    hosts = {
+        name: SimpleNamespace(
+            name=name,
+            descriptor=SimpleNamespace(mac=mac),
+            interfaces={f"{name}-eth0": None},
+        )
+        for name, mac in (("h1", SRC), ("h2", DST))
+    }
     return SimpleNamespace(
-        hosts=hosts, get=lambda name: SimpleNamespace(thrift_port=9090)
+        hosts=hosts,
+        host=hosts.__getitem__,
+        switch=lambda name: SimpleNamespace(bmv2=SimpleNamespace(thrift_port=9090)),
     )
 
 
@@ -105,25 +112,52 @@ class LearningTableTests(unittest.TestCase):
 
     def test_matching_bindings_pass_with_unrelated_entries(self):
         tables = ({SRC: None, DST: None, "02:aa:bb:cc:dd:ee": None}, {SRC: 1, DST: 2})
-        with patch.object(topology, "read_learning_tables", return_value=tables):
+        with patch.object(
+            topology, "read_learning_tables", return_value=tables
+        ) as read:
             topology.wait_learning(network(), timeout=0.1)
+        self.assertEqual(read.call_args.args[0], 9090)
 
     def test_successful_ping_does_not_replace_learning_evidence(self):
-        net = Mock()
+        net, ctrl = Mock(), Mock()
         net.hosts = network().hosts
-        net.pingAll.return_value = 0
+        net.pingall.return_value = {("h1", "h2"): True, ("h2", "h1"): True}
+        ctrl.proc.poll.return_value = None
         with patch.object(topology, "probe_forwarding"), patch.object(
             topology,
             "wait_learning",
             side_effect=RuntimeError("missing learned entries"),
         ):
-            self.assertEqual(topology.run_test(net, Mock()), 1)
-        net.pingAll.assert_called_once()
+            self.assertEqual(topology.run_test(net, ctrl), 1)
+        net.pingall.assert_called_once_with(count=1, timeout=3)
 
     def test_host_mac_uses_hexadecimal_octets(self):
         self.assertEqual(topology.host_mac(10), "00:00:00:00:00:0a")
         self.assertEqual(topology.host_mac(100), "00:00:00:00:00:64")
         self.assertEqual(topology.host_mac(254), "00:00:00:00:00:fe")
+
+    def test_topology_preserves_ipv4_addresses_and_port_numbers(self):
+        for n_hosts in (2, 4, 12, 254):
+            with self.subTest(n_hosts=n_hosts):
+                topo = topology.build_topology(n_hosts)
+                topo.validate()
+                switch = topo.switches["s1"]
+                self.assertEqual(
+                    (switch.device_id, switch.grpc_port, switch.thrift_port),
+                    (1, 9559, 9090),
+                )
+                self.assertEqual(len(topo.hosts), n_hosts)
+                self.assertEqual(len(topo.links), n_hosts)
+                for port, link in enumerate(topo.links, 1):
+                    name = f"h{port}"
+                    host = topo.hosts[name]
+                    self.assertEqual(host.ip, f"10.0.0.{port}/24")
+                    self.assertEqual(host.mac, f"00:00:00:00:00:{port:02x}")
+                    self.assertIsNone(host.ip6)
+                    self.assertEqual(
+                        (link.a.node, link.a.iface_name), (name, f"{name}-eth0")
+                    )
+                    self.assertEqual((link.b.node, link.b.port), ("s1", port))
 
 
 class DeliveryTests(unittest.TestCase):
@@ -166,10 +200,40 @@ class DeliveryTests(unittest.TestCase):
                 topology.read_probe(proc)
 
     def test_capture_failure_makes_case_fail(self):
+        ctrl = Mock()
+        ctrl.proc.poll.return_value = None
         with patch.object(
             topology, "probe_forwarding", side_effect=RuntimeError("capture failed")
         ):
-            self.assertEqual(topology.run_test(network(), Mock()), 1)
+            self.assertEqual(topology.run_test(network(), ctrl), 1)
+
+    def test_probe_captures_every_host_before_sending(self):
+        events = []
+        children = []
+
+        def launch(host, command):
+            kind = command[2]
+            events.append((kind, host.name))
+            self.assertEqual(command[command.index("--iface") + 1], f"{host.name}-eth0")
+            if kind == "receive":
+                Path(command[command.index("--ready") + 1]).write_text("ready\n")
+                reply = {"packets": self.packets() if host.name == "h2" else []}
+            else:
+                self.assertEqual(command[command.index("--src") + 1], SRC)
+                self.assertEqual(command[command.index("--dst") + 1], DST)
+                reply = {"sent": 3}
+            child = Mock(returncode=0)
+            child.poll.return_value = 0
+            child.communicate.return_value = (json.dumps(reply), "")
+            children.append(child)
+            return child
+
+        with patch.object(topology, "start_host_probe", side_effect=launch):
+            topology.probe_forwarding(network(), "h1", DST, {"h2"})
+        self.assertEqual(events, [("receive", "h1"), ("receive", "h2"), ("send", "h1")])
+        for child in children:
+            child.stdout.close.assert_called_once()
+            child.stderr.close.assert_called_once()
 
     def test_probe_process_is_reaped_after_term_timeout(self):
         proc = Mock()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mininet topology for Case 05: L2 learning switch (digest variant).
+"""P4Net topology for the L2 learning switch with Digest.
 
 The test checks unknown-destination flooding, reads back learned MAC
 entries and observes learned unicast delivery on every host port.
@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -18,15 +17,17 @@ import tempfile
 import time
 import uuid
 
-from mininet.cli import CLI
-from mininet.log import info, setLogLevel
-from mininet.net import Mininet
-from mininet.topo import Topo
+from p4net import Network
+from p4net.topo import Topology
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-from common.p4switch import P4RuntimeSwitch  # noqa: E402
-from common.runtime import Controller, NetworkRuntime  # noqa: E402
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from common.p4net_runtime import (
+    P4NetRuntime,
+    check_pingall,
+    start_host_probe,
+)  # noqa: E402
+from common.runtime import Controller, info  # noqa: E402
 
 
 def host_ip(n: int) -> str:
@@ -37,23 +38,26 @@ def host_mac(n: int) -> str:
     return f"00:00:00:00:00:{n:02x}"
 
 
-class LearningTopo(Topo):
-    def build(self, n_hosts: int = 4, **_opts) -> None:
-        sw = self.addSwitch("s1", cls=P4RuntimeSwitch, device_id=1)
-        for i in range(1, n_hosts + 1):
-            self.addHost(f"h{i}", ip=host_ip(i), mac=host_mac(i))
-            self.addLink(f"h{i}", sw)
+def build_topology(n_hosts: int = 4) -> Topology:
+    if type(n_hosts) is not int or not 2 <= n_hosts <= 254:
+        raise ValueError("--n-hosts must be between 2 and 254")
+    topo = Topology()
+    switch = topo.add_switch("s1", device_id=1, grpc_port=9559, thrift_port=9090)
+    for port in range(1, n_hosts + 1):
+        host = topo.add_host(f"h{port}", ip=host_ip(port), mac=host_mac(port))
+        topo.add_link(host, switch, port_b=port)
+    return topo
 
 
 def run_controller(
-    runtime: NetworkRuntime, controller_bin: str, p4info: str, config: str, ports: int
+    runtime: P4NetRuntime, controller_bin: str, p4info: str, config: str, ports: int
 ) -> Controller:
     info("*** Launching Go controller (digest learner)\n")
     return runtime.start_controller(
         [
             controller_bin,
             "-addr",
-            "127.0.0.1:9559",
+            runtime.net.switch("s1").bmv2.grpc_address,
             "-p4info",
             p4info,
             "-config",
@@ -130,12 +134,13 @@ def read_learning_tables(thrift_port: int, timeout: float = 3) -> tuple[dict, di
     return tables[0], tables[1]
 
 
-def wait_learning(net: Mininet, timeout: float = 5.0) -> None:
-    expected = {host.MAC().lower(): int(host.name[1:]) for host in net.hosts}
+def wait_learning(net: Network, timeout: float = 5.0) -> None:
+    expected = {host_mac(port): port for port in range(1, len(net.hosts) + 1)}
+    thrift_port = net.switch("s1").bmv2.thrift_port
     deadline = time.monotonic() + timeout
     smac, dmac = {}, {}
     while (remaining := deadline - time.monotonic()) > 0:
-        smac, dmac = read_learning_tables(net.get("s1").thrift_port, min(3, remaining))
+        smac, dmac = read_learning_tables(thrift_port, min(3, remaining))
         if all(mac in smac and dmac.get(mac) == port for mac, port in expected.items()):
             print(
                 f"Learned tables: {len(expected)} host MACs mapped to their ingress ports"
@@ -199,37 +204,42 @@ def check_delivery(
 
 
 def probe_forwarding(
-    net: Mininet, sender_name: str, dst: str, expected: set[str]
+    net: Network, sender_name: str, dst: str, expected: set[str]
 ) -> None:
     """Require successful capture on every host, including zero-packet ports."""
-    sender = net.get(sender_name)
+    sender = net.host(sender_name)
+    src = sender.descriptor.mac
+    if src is None:
+        raise RuntimeError(f"{sender_name} has no configured MAC address")
     token = uuid.uuid4().hex
     count = 3
+    startup_slack = 0.05 * max(0, len(net.hosts) - 4)
+    capture_seconds = 3 + 2 * startup_slack
     procs = []
     with tempfile.TemporaryDirectory(prefix="p4-learning-") as directory:
         captures = {}
         try:
-            for host in net.hosts:
+            for host in net.hosts.values():
                 ready = Path(directory) / host.name
-                proc = host.popen(
+                proc = start_host_probe(
+                    host,
                     [
-                        "python3",
+                        sys.executable,
                         f"{HERE}/test.py",
                         "receive",
                         "--iface",
-                        host.defaultIntf().name,
+                        next(iter(host.interfaces)),
                         "--token",
                         token,
                         "--ready",
                         str(ready),
+                        "--seconds",
+                        str(capture_seconds),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
                 )
                 procs.append(proc)
                 captures[host.name] = (proc, ready)
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + 3 + startup_slack
             while not all(
                 ready.exists() and ready.read_text() == "ready\n"
                 for _, ready in captures.values()
@@ -239,15 +249,16 @@ def probe_forwarding(
                 ):
                     raise RuntimeError("packet receivers did not become ready")
                 time.sleep(0.02)
-            tx = sender.popen(
+            tx = start_host_probe(
+                sender,
                 [
-                    "python3",
+                    sys.executable,
                     f"{HERE}/test.py",
                     "send",
                     "--iface",
-                    sender.defaultIntf().name,
+                    next(iter(sender.interfaces)),
                     "--src",
-                    sender.MAC(),
+                    src,
                     "--dst",
                     dst,
                     "--token",
@@ -255,18 +266,16 @@ def probe_forwarding(
                     "--count",
                     str(count),
                 ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
             )
             procs.append(tx)
-            if read_probe(tx).get("sent") != count:
+            sent = read_probe(tx).get("sent")
+            if type(sent) is not int or sent != count:
                 raise RuntimeError("packet sender did not confirm all frames")
             packets = {
-                name: read_probe(proc).get("packets")
+                name: read_probe(proc, timeout=capture_seconds + 2).get("packets")
                 for name, (proc, _) in captures.items()
             }
-            check_delivery(packets, sender.MAC().lower(), dst.lower(), expected, count)
+            check_delivery(packets, src.lower(), dst.lower(), expected, count)
             print(
                 f"Delivery {sender_name} -> {dst}: "
                 + ", ".join(f"{name}={len(frames)}" for name, frames in packets.items())
@@ -276,26 +285,33 @@ def probe_forwarding(
                 stop_probe(proc)
 
 
-def run_test(net: Mininet, ctrl: Controller) -> int:
+def check_connectivity(net: Network) -> None:
+    pairs = check_pingall(net, net.hosts, timeout=3)
+    print(f"*** Results: 0% dropped ({pairs}/{pairs} received)")
+
+
+def run_test(net: Network, ctrl: Controller) -> int:
     try:
+        if ctrl.proc.poll() is not None:
+            raise RuntimeError("controller exited before the learning test")
         info("*** Checking unknown-destination flooding\n")
         probe_forwarding(
             net,
             "h1",
             "02:ff:ff:ff:ff:fe",
-            {host.name for host in net.hosts if host.name != "h1"},
+            set(net.hosts) - {"h1"},
         )
-        info("*** Running pingAll to learn host MACs\n")
-        if net.pingAll(timeout="3") != 0:
-            raise RuntimeError("initial pingAll lost packets")
+        info("*** Running pingall to learn host MACs\n")
+        check_connectivity(net)
         wait_learning(net)
-        info("*** Running pingAll with learned destinations\n")
-        if net.pingAll(timeout="3") != 0:
-            raise RuntimeError("learned pingAll lost packets")
+        info("*** Running pingall with learned destinations\n")
+        check_connectivity(net)
         info("*** Checking learned unicast without flooding\n")
-        probe_forwarding(net, "h1", net.get("h2").MAC(), {"h2"})
-        probe_forwarding(net, "h2", net.get("h1").MAC(), {"h1"})
+        probe_forwarding(net, "h1", host_mac(2), {"h2"})
+        probe_forwarding(net, "h2", host_mac(1), {"h1"})
         drain_controller(ctrl, 0.1)
+        if ctrl.proc.poll() is not None:
+            raise RuntimeError("controller exited during the learning test")
     except (
         RuntimeError,
         OSError,
@@ -317,13 +333,12 @@ def main() -> None:
     parser.add_argument("--n-hosts", type=int, default=4)
     parser.add_argument("--run-test", action="store_true")
     args = parser.parse_args()
-    if not 2 <= args.n_hosts <= 254:
-        parser.error("--n-hosts must be between 2 and 254")
+    try:
+        topo = build_topology(args.n_hosts)
+    except ValueError as exc:
+        parser.error(str(exc))
 
-    setLogLevel("info")
-    with NetworkRuntime(LearningTopo(n_hosts=args.n_hosts)) as runtime:
-        net = runtime.net
-
+    with P4NetRuntime(topo, log_dir=HERE / "build" / "p4net") as runtime:
         ctrl = run_controller(
             runtime, args.controller, args.p4info, args.config, args.n_hosts
         )
@@ -333,9 +348,9 @@ def main() -> None:
 
         rc = 0
         if args.run_test:
-            rc = run_test(net, ctrl)
+            rc = run_test(runtime.net, ctrl)
         else:
-            CLI(net)
+            runtime.run_cli()
 
     sys.exit(rc)
 

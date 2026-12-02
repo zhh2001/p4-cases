@@ -20,7 +20,7 @@ Case 04 由控制器预先配置转发表。本案例根据交换机实际收到
 | `main_cpu.p4`             | CPU clone 学习路径的 P4 示例，默认运行入口不使用它 |
 | `controller/main.go`      | 安装流水线和多播组，启用 digest，处理学习事件      |
 | `controller/main_test.go` | 验证 digest 配置、数据解码和表项写入失败后的处理   |
-| `topology.py`             | 创建拓扑，读回表项并检查报文转发                   |
+| `topology.py`             | 创建 P4Net 拓扑，读回表项并检查报文转发             |
 | `test.py`                 | 在主机中发送和捕获带标识的以太网报文               |
 | `run.sh`                  | 编译、启动和运行自动测试                           |
 
@@ -48,6 +48,8 @@ ACK 用于移除交换机的重复事件缓存。digest 是尽力交付机制，
 
 ## 运行和验证
 
+首次运行时按[快速开始](../README.md#快速开始)在仓库根目录安装 P4Net。
+
 ```bash
 cd 05_l2_learning_switch
 sudo ./run.sh
@@ -55,17 +57,17 @@ sudo ./run.sh
 
 除公共运行依赖外，自动测试还需要 `simple_switch_CLI` 读回交换机表项。报文检查使用 Python 原始套接字，需要 root 权限。
 
-测试按顺序检查：
+测试按以下顺序运行。
 
 1. 从 `h1` 向未知目的 MAC 发送三帧。其他主机各收到三帧，`h1` 不收到回送副本。
-2. 运行第一轮 `pingAll`，要求零丢包。
+2. 运行第一轮 `pingall`，要求所有主机对都收到回复。
 3. 读回 `smac` 和 `dmac`，确认每台主机的 MAC 都已学习，并映射到正确的入端口。
-4. 运行第二轮 `pingAll`，要求零丢包。
+4. 运行第二轮 `pingall`，要求所有主机对都收到回复。
 5. 分别检查 `h1 → h2` 和 `h2 → h1`。目标主机各收到三帧，其余主机收到零帧。
 
-捕获进程启动失败、超时、读表失败、缺少报文或多出副本都会让测试失败。只有两轮 ping 连通不足以通过检查，因为泛洪也可能提供连通性。
+控制器提前退出、探针启动失败、超时、读表失败、缺少报文或多出副本都会让测试失败。读回表项和检查每个出口的报文数量可以验证学习后的单播行为。
 
-默认四主机的关键输出如下，控制器日志和 Mininet 输出可能穿插其中：
+默认四主机的关键输出中，控制器日志可能穿插在探针结果之间。
 
 ```text
 controller: learning-switch ready: 4 ports, flooding unknown destinations
@@ -76,29 +78,31 @@ Delivery h2 -> 00:00:00:00:00:01: h1=3, h2=0, h3=0, h4=0
 SUCCESS: host MACs learned and unicast delivered without flooding
 ```
 
-两轮 `pingAll` 均应显示 `0% dropped (12/12 received)`。
+两轮 `pingall` 均应显示 `0% dropped (12/12 received)`。
 
-进入交互模式：
+在案例目录可以启动 P4Net 交互环境。
 
 ```bash
 sudo ./run.sh cli
 ```
 
-也可以直接调用拓扑入口调整主机数。参数允许 2 到 254，默认值为 4。`smac` 和 `dmac` 各有 256 个表项，实际学习容量还要考虑其他源 MAC：
+在 `p4net>` 中执行 `pingall` 触发学习。可在另一终端执行 `simple_switch_CLI --thrift-port 9090`，通过 `table_dump MyIngress.smac` 和 `table_dump MyIngress.dmac` 查看已学习的表项。
+
+编译后可以直接调用拓扑入口调整主机数。参数允许 2~254，默认值为 4。`smac` 和 `dmac` 各有 256 个表项，实际学习容量还要考虑其他源 MAC。
 
 ```bash
-sudo /usr/bin/python3 topology.py \
+sudo ../venv/bin/python topology.py \
   --p4info build/main_digest.p4info.txt \
   --config build/main_digest.json \
   --controller bin/controller \
   --n-hosts 3 --run-test
 ```
 
-无需启动交换机的回归测试在仓库根目录运行：
+回归测试在仓库根目录运行，无需启动交换机。
 
 ```bash
 go test ./05_l2_learning_switch/controller
-/usr/bin/python3 -m unittest discover -s tests -p test_learning_switch.py -v
+venv/bin/python -m unittest discover -s tests -p test_learning_switch.py -v
 ```
 
 ## 范围和延伸
