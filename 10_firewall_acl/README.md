@@ -1,6 +1,6 @@
 # Case 10：防火墙 ACL
 
-本案例在二层转发后应用 IPv4 ACL，通过 ternary 匹配和优先级实现允许与拒绝规则。拓扑包含两台主机和一台交换机：`h1 (10.0.0.1) ↔ s1 ↔ h2 (10.0.0.2)`。
+本案例在二层转发后应用 IPv4 ACL，通过 ternary 匹配和优先级实现允许与拒绝规则。P4Net 拓扑包含两台主机和一台交换机 `h1 (10.0.0.1) ↔ s1 ↔ h2 (10.0.0.2)`。
 
 ## 匹配规则
 
@@ -63,6 +63,8 @@ IPv4 的 IHL 以四字节为单位，正常范围为 5 到 15。因此头部长�
 
 ## 运行和验证
 
+首次运行时按[快速开始](../README.md#快速开始)在仓库根目录安装 P4Net。
+
 ```bash
 cd 10_firewall_acl
 sudo ./run.sh
@@ -96,24 +98,24 @@ udp-later-fragment: received=0/5, expected=0
 SUCCESS: ACL decisions, IPv4 options and rejected packets match expectations
 ```
 
-进入交互模式：
+使用以下命令打开 P4Net 交互环境。
 
 ```bash
 sudo ./run.sh cli
 ```
 
-二层表只配置了两台主机的单播 MAC。使用 `pingall` 前，可在 Mininet CLI 中配置静态 ARP：
+二层表只配置了两台主机的单播 MAC。先在 P4Net 交互环境中配置静态 ARP，再运行 `pingall`。
 
 ```text
-h1 arp -s 10.0.0.2 00:00:00:00:00:02
-h2 arp -s 10.0.0.1 00:00:00:00:00:01
+h1 cmd ip neigh replace 10.0.0.2 lladdr 00:00:00:00:00:02 nud permanent dev h1-eth0
+h2 cmd ip neigh replace 10.0.0.1 lladdr 00:00:00:00:00:01 nud permanent dev h2-eth0
 pingall
 ```
 
 无需启动交换机的回归测试在仓库根目录运行：
 
 ```bash
-/usr/bin/python3 -m unittest discover -s tests -p test_firewall_acl.py -v
+venv/bin/python -m unittest discover -s tests -p test_firewall_acl.py -v
 ```
 
 ## 范围

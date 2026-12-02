@@ -3,6 +3,7 @@
 import importlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -207,10 +208,85 @@ class ProcessTests(unittest.TestCase):
             probe.receive_frames("missing", "02", 5, "absent")
 
     def test_network_process_launch_errors_make_case_fail(self):
-        with patch("sys.stdout", new=io.StringIO()):
-            net = Mock()
-            net.get.return_value.popen.side_effect = OSError("capture launch failed")
+        net = Mock()
+        net.host.return_value.interfaces = {"h1-eth0": None}
+        with patch.object(
+            topology, "start_host_probe", side_effect=OSError("capture launch failed")
+        ), patch("sys.stdout", new=io.StringIO()) as output:
             self.assertEqual(topology.run_test(net), 1)
+        self.assertIn("capture launch failed", output.getvalue())
+
+    def test_p4net_host_links_match_forwarding_ports(self):
+        topo = topology.build_topology()
+        topo.validate()
+        switch = topo.switches["s1"]
+        self.assertEqual(
+            (switch.device_id, switch.grpc_port, switch.thrift_port), (1, 9559, 9090)
+        )
+        self.assertEqual(
+            {name: (host.ip, host.mac) for name, host in topo.hosts.items()},
+            {
+                "h1": ("10.0.0.1/24", "00:00:00:00:00:01"),
+                "h2": ("10.0.0.2/24", "00:00:00:00:00:02"),
+            },
+        )
+        self.assertEqual(
+            {
+                (link.a.node, link.a.iface_name, link.b.node, link.b.port)
+                for link in topo.links
+            },
+            {("h1", "h1-eth0", "s1", 1), ("h2", "h2-eth0", "s1", 2)},
+        )
+
+    def test_probe_commands_use_each_host_interface(self):
+        probes = topology.test_vectors(PREFIX)
+        captured = received_frames(probes)
+        hosts = {name: Mock(interfaces={f"{name}-eth0": None}) for name in captured}
+        net = Mock()
+        net.host.side_effect = hosts.__getitem__
+        commands = []
+
+        def launch(host, command):
+            name, _ = command[command.index("--iface") + 1].split("-", 1)
+            self.assertIs(host, hosts[name])
+            self.assertIn(f"{name}-eth0", command)
+            mode = command[2]
+            commands.append((name, mode))
+            if mode == "receive":
+                ready = Path(command[command.index("--ready") + 1])
+                self.assertEqual(ready.name, f"{name}-ready")
+                ready.write_text("ready\n")
+                reply = {"frames": [frame.hex() for frame in captured[name]]}
+            else:
+                manifest = Path(command[command.index("--frames") + 1])
+                for receiver in hosts:
+                    self.assertEqual(
+                        (manifest.parent / f"{receiver}-ready").read_text(), "ready\n"
+                    )
+                frames = json.loads(manifest.read_text())
+                self.assertEqual(
+                    frames,
+                    [
+                        frame.hex()
+                        for item in probes
+                        if item["sender"] == name
+                        for frame in item["frames"]
+                    ],
+                )
+                reply = {"sent": len(frames)}
+            child = Mock(returncode=0)
+            child.poll.return_value = 0
+            child.communicate.return_value = (json.dumps(reply), "")
+            return child
+
+        with patch.object(topology, "test_vectors", return_value=probes), patch.object(
+            topology, "start_host_probe", side_effect=launch
+        ), patch("sys.stdout", new=io.StringIO()):
+            self.assertEqual(topology.run_test(net), 0)
+        self.assertEqual(
+            commands,
+            [("h1", "receive"), ("h2", "receive"), ("h1", "send"), ("h2", "send")],
+        )
 
 
 if __name__ == "__main__":

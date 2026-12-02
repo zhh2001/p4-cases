@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mininet topology for Case 10: Firewall ACL.
+"""P4Net topology for Case 10: Firewall ACL.
 
 Single switch, two hosts (h1 = 10.0.0.1, h2 = 10.0.0.2). Tests drive
 flows with and without IPv4 options, malformed headers and fragments:
@@ -16,7 +16,6 @@ import argparse
 from collections import Counter
 import importlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -24,37 +23,36 @@ import tempfile
 import time
 import uuid
 
-from mininet.cli import CLI
-from mininet.log import info, setLogLevel
-from mininet.net import Mininet
-from mininet.topo import Topo
+from p4net import Network
+from p4net.topo import Topology
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-from common.p4switch import P4RuntimeSwitch  # noqa: E402
-from common.runtime import Controller, NetworkRuntime  # noqa: E402
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from common.p4net_runtime import P4NetRuntime, start_host_probe  # noqa: E402
+from common.runtime import Controller, info  # noqa: E402
 
 packets = importlib.import_module("10_firewall_acl.packets")
 
 
-class ACLTopo(Topo):
-    def build(self, **_opts) -> None:
-        sw = self.addSwitch("s1", cls=P4RuntimeSwitch, device_id=1)
-        h1 = self.addHost("h1", ip="10.0.0.1/24", mac="00:00:00:00:00:01")
-        h2 = self.addHost("h2", ip="10.0.0.2/24", mac="00:00:00:00:00:02")
-        self.addLink(h1, sw)
-        self.addLink(h2, sw)
+def build_topology() -> Topology:
+    topo = Topology()
+    switch = topo.add_switch("s1", device_id=1, grpc_port=9559, thrift_port=9090)
+    h1 = topo.add_host("h1", ip="10.0.0.1/24", mac="00:00:00:00:00:01")
+    h2 = topo.add_host("h2", ip="10.0.0.2/24", mac="00:00:00:00:00:02")
+    topo.add_link(h1, switch, port_b=1)
+    topo.add_link(h2, switch, port_b=2)
+    return topo
 
 
 def run_controller(
-    runtime: NetworkRuntime, controller_bin: str, p4info: str, config: str
+    runtime: P4NetRuntime, controller_bin: str, p4info: str, config: str
 ) -> Controller:
     info("*** Launching Go controller\n")
     return runtime.start_controller(
         [
             controller_bin,
             "-addr",
-            "127.0.0.1:9559",
+            runtime.net.switch("s1").bmv2.grpc_address,
             "-p4info",
             p4info,
             "-config",
@@ -245,7 +243,7 @@ def stop_probe(proc: subprocess.Popen) -> None:
             stream.close()
 
 
-def run_test(net: Mininet, ctrl: Controller | None = None) -> int:
+def run_test(net: Network, ctrl: Controller | None = None) -> int:
     procs = []
     try:
         prefix = b"\x02" + uuid.uuid4().bytes[:3]
@@ -254,23 +252,21 @@ def run_test(net: Mininet, ctrl: Controller | None = None) -> int:
         with tempfile.TemporaryDirectory(prefix="p4-acl-") as directory:
             receivers = {}
             for name in ("h1", "h2"):
-                host = net.get(name)
+                host = net.host(name)
                 ready = Path(directory) / f"{name}-ready"
-                proc = host.popen(
+                proc = start_host_probe(
+                    host,
                     [
-                        "python3",
+                        sys.executable,
                         f"{HERE}/test.py",
                         "receive",
                         "--iface",
-                        host.defaultIntf().name,
+                        next(iter(host.interfaces)),
                         "--prefix",
                         prefix.hex(),
                         "--ready",
                         str(ready),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
                 )
                 procs.append(proc)
                 receivers[name] = (proc, ready)
@@ -285,7 +281,7 @@ def run_test(net: Mininet, ctrl: Controller | None = None) -> int:
                     raise RuntimeError("packet receivers did not become ready")
                 time.sleep(0.02)
             for name in ("h1", "h2"):
-                host = net.get(name)
+                host = net.host(name)
                 frames = [
                     frame
                     for probe in probes
@@ -294,19 +290,17 @@ def run_test(net: Mininet, ctrl: Controller | None = None) -> int:
                 ]
                 manifest = Path(directory) / f"{name}-frames.json"
                 manifest.write_text(json.dumps([frame.hex() for frame in frames]))
-                proc = host.popen(
+                proc = start_host_probe(
+                    host,
                     [
-                        "python3",
+                        sys.executable,
                         f"{HERE}/test.py",
                         "send",
                         "--iface",
-                        host.defaultIntf().name,
+                        next(iter(host.interfaces)),
                         "--frames",
                         str(manifest),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
                 )
                 procs.append(proc)
                 reply = read_probe(proc, timeout=5)
@@ -345,10 +339,7 @@ def main() -> None:
     parser.add_argument("--run-test", action="store_true")
     args = parser.parse_args()
 
-    setLogLevel("info")
-    with NetworkRuntime(ACLTopo()) as runtime:
-        net = runtime.net
-
+    with P4NetRuntime(build_topology(), log_dir=HERE / "build" / "p4net") as runtime:
         ctrl = run_controller(runtime, args.controller, args.p4info, args.config)
         if not wait_ready(ctrl):
             print("!!! controller did not reach ready state")
@@ -356,9 +347,9 @@ def main() -> None:
 
         rc = 0
         if args.run_test:
-            rc = run_test(net, ctrl)
+            rc = run_test(runtime.net, ctrl)
         else:
-            CLI(net)
+            runtime.run_cli()
 
     sys.exit(rc)
 
