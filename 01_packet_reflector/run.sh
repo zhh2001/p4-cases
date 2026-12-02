@@ -14,10 +14,7 @@ REPO_ROOT="$(cd "${CASE_DIR}/.." && pwd)"
 # shellcheck source=/dev/null
 source "${REPO_ROOT}/common/run_helpers.sh"
 require_root
-
-P4NET_PYTHON="${P4NET_PYTHON:-${REPO_ROOT}/venv/bin/python}"
-[[ -f "${P4NET_PYTHON}" && -x "${P4NET_PYTHON}" ]] || \
-    die "Python environment not found at ${P4NET_PYTHON}. See the Case 01 README."
+require_p4net_python "${REPO_ROOT}"
 
 compile_p4 "${CASE_DIR}/main.p4"
 

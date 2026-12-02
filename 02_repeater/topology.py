@@ -7,7 +7,6 @@ import argparse
 from collections import Counter
 import importlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,53 +14,36 @@ import tempfile
 import time
 import uuid
 
-from mininet.cli import CLI
-from mininet.log import info, setLogLevel
-from mininet.net import Mininet
-from mininet.topo import Topo
+from p4net import Network
+from p4net.topo import Topology
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-from common.p4switch import P4RuntimeSwitch, reset_port_allocators  # noqa: E402
-from common.runtime import Controller, NetworkRuntime  # noqa: E402
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from common.p4net_runtime import P4NetRuntime, start_host_probe  # noqa: E402
+from common.runtime import Controller, info  # noqa: E402
 
 packets = importlib.import_module("02_repeater.packets")
 
 
-class RepeaterTopo(Topo):
-    def build(self, **_opts) -> None:
-        sw = self.addSwitch("s1", cls=P4RuntimeSwitch, device_id=1)
-        h1 = self.addHost("h1", ip="10.0.0.1/24", mac="00:00:00:00:00:01")
-        h2 = self.addHost("h2", ip="10.0.0.2/24", mac="00:00:00:00:00:02")
-        # Port order: h1 gets port 1, h2 gets port 2.
-        self.addLink(h1, sw)
-        self.addLink(h2, sw)
-
-
-def configure_test_interfaces(net: Mininet) -> None:
-    for name in ("h1", "h2", "s1"):
-        node = net.get(name)
-        settings = [
-            f"net.ipv6.conf.{intf.name}.disable_ipv6=1"
-            for intf in node.intfList()
-            if intf.name != "lo"
-        ]
-        output, error, code = node.pexec(["sysctl", "-q", "-w", *settings])
-        if code:
-            raise RuntimeError(
-                f"interface command failed: {output.strip()} {error.strip()}"
-            )
+def build_topology() -> Topology:
+    topo = Topology()
+    sw = topo.add_switch("s1", device_id=1, grpc_port=9559, thrift_port=9090)
+    h1 = topo.add_host("h1", ip="10.0.0.1/24", mac="00:00:00:00:00:01")
+    h2 = topo.add_host("h2", ip="10.0.0.2/24", mac="00:00:00:00:00:02")
+    topo.add_link(h1, sw, port_b=1)
+    topo.add_link(h2, sw, port_b=2)
+    return topo
 
 
 def run_controller(
-    runtime: NetworkRuntime, controller_bin: str, p4info: str, config: str
+    runtime: P4NetRuntime, controller_bin: str, p4info: str, config: str
 ) -> Controller:
     info("*** Launching Go controller to push pipeline\n")
     return runtime.start_controller(
         [
             controller_bin,
             "-addr",
-            "127.0.0.1:9559",
+            runtime.net.switch("s1").bmv2.grpc_address,
             "-p4info",
             p4info,
             "-config",
@@ -128,7 +110,7 @@ def stop_probe(proc: subprocess.Popen) -> None:
 
 
 def run_probes(
-    net: Mininet, ctrl: Controller, prefix: bytes, probes: list[dict]
+    net: Network, ctrl: Controller, prefix: bytes, probes: list[dict]
 ) -> None:
     if ctrl.proc.poll() is not None:
         raise RuntimeError("controller exited before the repeater test")
@@ -139,15 +121,16 @@ def run_probes(
         with tempfile.TemporaryDirectory(prefix="p4-repeater-") as directory:
             receivers = {}
             for name in names:
-                host = net.get(name)
+                host = net.host(name)
                 ready = Path(directory) / f"{name}-ready"
-                proc = host.popen(
+                proc = start_host_probe(
+                    host,
                     [
-                        "python3",
+                        sys.executable,
                         f"{HERE}/test.py",
                         "receive",
                         "--iface",
-                        host.defaultIntf().name,
+                        next(iter(host.interfaces)),
                         "--prefix",
                         prefix.hex(),
                         "--seconds",
@@ -155,9 +138,6 @@ def run_probes(
                         "--ready",
                         str(ready),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
                 )
                 procs.append(proc)
                 receivers[name] = (proc, ready)
@@ -178,20 +158,18 @@ def run_probes(
                     continue
                 manifest = Path(directory) / f"{name}.json"
                 manifest.write_text(json.dumps([frame.hex() for frame in frames]))
-                host = net.get(name)
-                proc = host.popen(
+                host = net.host(name)
+                proc = start_host_probe(
+                    host,
                     [
-                        "python3",
+                        sys.executable,
                         f"{HERE}/test.py",
                         "send",
                         "--iface",
-                        host.defaultIntf().name,
+                        next(iter(host.interfaces)),
                         "--frames",
                         str(manifest),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
                 )
                 procs.append(proc)
                 senders.append((proc, len(frames)))
@@ -211,18 +189,21 @@ def run_probes(
             stop_probe(proc)
 
 
-def run_test(net: Mininet, ctrl: Controller) -> int:
+def run_test(net: Network, ctrl: Controller) -> int:
     try:
         if ctrl.proc.poll() is not None:
             raise RuntimeError("controller exited before the repeater test")
-        configure_test_interfaces(net)
         prefix = b"\x02" + uuid.uuid4().bytes[:3]
         probes = packets.make_probes(prefix)
         run_probes(net, ctrl, prefix, probes)
-        dropped = net.pingAll(timeout="2")
-        if type(dropped) not in (int, float) or dropped != 0:
+        results = net.pingall(count=1, timeout=2)
+        if (
+            not isinstance(results, dict)
+            or set(results) != {("h1", "h2"), ("h2", "h1")}
+            or any(reply is not True for reply in results.values())
+        ):
             raise RuntimeError(
-                f"pingAll returned a nonzero or invalid drop ratio: {dropped}"
+                f"pingall failed bidirectional IPv4 connectivity: {results}"
             )
         if ctrl.proc.poll() is not None:
             raise RuntimeError("controller exited during the repeater test")
@@ -236,7 +217,7 @@ def run_test(net: Mininet, ctrl: Controller) -> int:
         print(f"FAILURE: {exc}")
         return 1
     print(f"Repeater probes: sent={len(probes)} received={len(probes)}")
-    print(f"ping drop ratio: {dropped}%")
+    print("ping drop ratio: 0.0%")
     print("SUCCESS: bidirectional repeater forwarding and complete frames validated")
     return 0
 
@@ -249,11 +230,7 @@ def main() -> None:
     parser.add_argument("--run-test", action="store_true")
     args = parser.parse_args()
 
-    setLogLevel("info")
-    reset_port_allocators()
-    with NetworkRuntime(RepeaterTopo()) as runtime:
-        net = runtime.net
-
+    with P4NetRuntime(build_topology(), log_dir=HERE / "build" / "p4net") as runtime:
         ctrl = run_controller(runtime, args.controller, args.p4info, args.config)
         if not wait_controller_ready(ctrl):
             print("!!! controller did not reach ready state")
@@ -261,9 +238,9 @@ def main() -> None:
 
         rc = 0
         if args.run_test:
-            rc = run_test(net, ctrl)
+            rc = run_test(runtime.net, ctrl)
         else:
-            CLI(net)
+            runtime.run_cli()
 
     sys.exit(rc)
 

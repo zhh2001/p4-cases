@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -47,15 +48,16 @@ class P4NetRuntime(NetworkLifecycle[Network]):
         self._startup_signum: int | None = None
 
     def _startup_signal(self, signum, _frame) -> None:
-        # P4Net re-delivers signals after its startup cleanup. Record the
-        # signal here so the case can return the expected exit status.
+        # Defer cleanup until startup finishes or rolls back.
         if self._startup_signum is None:
             self._startup_signum = signum
 
     def _start_network(self) -> None:
         try:
-            with _switch_path():
-                super()._start_network()
+            # P4Net installs its signal handlers when starting on the main
+            # thread. Start in a worker so the case keeps its own handlers.
+            with _switch_path(), ThreadPoolExecutor(max_workers=1) as worker:
+                worker.submit(super()._start_network).result()
         except BaseException:
             if self._startup_signum is None:
                 raise

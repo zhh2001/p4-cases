@@ -8,7 +8,7 @@
 
 ## 拓扑和控制器
 
-Case 01 使用 `P4NetRuntime(topo, log_dir=...)` 启动 P4Net，并由现有 Go 控制器通过 P4Runtime 安装流水线。`runtime.net` 提供 P4Net 的主机和交换机接口，`start_host_probe` 在主机命名空间内运行探针，`runtime.run_cli()` 打开交互环境。Case 02~14 使用 `NetworkRuntime(topo)` 管理 Mininet。两种运行方式使用相同的控制器启动和就绪检查接口。
+Case 01 和 02 使用 `P4NetRuntime(topo, log_dir=...)` 启动 P4Net，并由现有 Go 控制器通过 P4Runtime 安装流水线。`runtime.net` 提供 P4Net 的主机和交换机接口，`start_host_probe` 在主机命名空间内运行探针，`runtime.run_cli()` 打开交互环境。Case 03~14 使用 `NetworkRuntime(topo)` 管理 Mininet。两种运行方式使用相同的控制器启动和就绪检查接口。
 
 ```python
 from common.runtime import NetworkRuntime
@@ -37,7 +37,7 @@ sudo env P4_SWITCH_PATH=/your/path/simple_switch_grpc ./run.sh
 
 `P4RuntimeSwitch(..., sw_path="/your/path/simple_switch_grpc")` 的显式参数优先于环境变量。启动前检查 gRPC 和 Thrift 端口占用，已有监听服务时会报错。
 
-默认 gRPC 端口从 9559 开始，Thrift 端口从 9090 开始，同一拓扑内逐台递增。Case 01 的日志位于 `build/p4net/s1.log`，Mininet 拓扑的日志位于 `/tmp/s1.log` 和 `/tmp/s1.log.stderr`，其他交换机按名称生成对应文件。不同案例应顺序运行。
+默认 gRPC 端口从 9559 开始，Thrift 端口从 9090 开始，同一拓扑内逐台递增。P4Net 拓扑的日志位于 `build/p4net/s1.log`，Mininet 拓扑的日志位于 `/tmp/s1.log` 和 `/tmp/s1.log.stderr`，其他交换机按名称生成对应文件。不同案例应顺序运行。
 
 ## 回归测试
 

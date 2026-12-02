@@ -5,6 +5,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -201,6 +202,9 @@ class P4NetRuntimeTests(unittest.TestCase):
                 previous = signal.getsignal(signum)
 
                 def interrupted_start():
+                    self.assertIsNot(
+                        threading.current_thread(), threading.main_thread()
+                    )
                     os.kill(os.getpid(), signum)
                     raise NetworkError("startup interrupted")
 

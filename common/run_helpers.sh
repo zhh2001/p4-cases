@@ -23,6 +23,13 @@ require_root() {
     [[ $EUID -eq 0 ]] || die "Run this script with sudo to create the network topology."
 }
 
+require_p4net_python() {
+    local repo_root="$1"
+    P4NET_PYTHON="${P4NET_PYTHON:-${repo_root}/venv/bin/python}"
+    [[ -f "${P4NET_PYTHON}" && -x "${P4NET_PYTHON}" ]] || \
+        die "Python environment not found at ${P4NET_PYTHON}. See the repository README."
+}
+
 # compile_p4 <main.p4> → ${BUILD_DIR}/{main.json, main.p4info.txt}
 compile_p4() {
     local src="$1"

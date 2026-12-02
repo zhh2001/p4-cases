@@ -16,29 +16,31 @@ h1 -- port 1 -- s1 -- port 2 -- h2
 
 ## 文件
 
-| 文件                 | 作用                                 |
-| -------------------- | ------------------------------------ |
-| `main.p4`            | 解析以太头，检查解析状态并选择出端口 |
-| `topology.py`        | 两主机拓扑、探针管理和完整帧校验     |
-| `packets.py`         | 构造双向测试帧和重复帧               |
-| `test.py`            | 在主机内发送帧并采集带标记的入站帧   |
-| `controller/main.go` | 安装流水线并等待退出信号             |
-| `run.sh`             | 编译、启动网络并运行测试             |
+| 文件                 | 作用                                   |
+| -------------------- | -------------------------------------- |
+| `main.p4`            | 解析以太头，检查解析状态并选择出端口   |
+| `topology.py`        | P4Net 两主机拓扑、探针管理和完整帧校验 |
+| `packets.py`         | 构造双向测试帧和重复帧                 |
+| `test.py`            | 在主机内发送帧并采集带标记的入站帧     |
+| `controller/main.go` | 安装流水线并等待退出信号               |
+| `run.sh`             | 编译、启动网络并运行测试               |
 
 ## 运行与测试
 
-在案例目录执行：
+首次运行时按[快速开始](../README.md#快速开始)在仓库根目录安装 P4Net。进入案例目录后，可以执行自动测试或启动 P4Net 交互环境。
 
 ```bash
 sudo ./run.sh
 sudo ./run.sh cli
 ```
 
+`run.sh` 默认使用仓库的 `venv/bin/python`。已有其他环境时，可用 `sudo env P4NET_PYTHON=/path/to/venv/bin/python ./run.sh` 指定解释器。在 `p4net>` 中执行 `pingall` 可检查两个方向的连通性，执行 `exit` 关闭网络。
+
 默认测试发送 174 帧，两个方向各 87 帧。每个方向覆盖 7 种目的 MAC 和 12 种内容，包括 IPv4、IPv6、ARP、单层 VLAN、QinQ、填充字节、1500 字节载荷及重复帧。TTL 为 0 或 1、Hop Limit 为 0 和 IPv4 校验和错误的帧也应完整转发。
 
 两个接收探针就绪后才开始发送。测试逐字节比较全部帧及每帧的份数，检查遗漏、重复、内容改动和返回源端口的帧。Linux 接收路径剥离的外层 VLAN 标签通过辅助数据恢复。探针异常退出、回复无效、发送数量不足、等待超时或控制器提前退出都会使测试失败。
 
-完整帧检查后执行 `pingAll`，验证双向 ARP 和 ICMP 通信。预期关键输出：
+完整帧检查后通过 P4Net 的 `pingall` 验证 ARP 和 ICMP 通信。两个方向都收到回复时，测试输出如下。
 
 ```text
 Repeater probes: sent=174 received=174
@@ -46,15 +48,14 @@ ping drop ratio: 0.0%
 SUCCESS: bidirectional repeater forwarding and complete frames validated
 ```
 
-在仓库根目录运行回归测试：
+回归测试在仓库根目录的虚拟环境中运行。
 
 ```bash
-/usr/bin/python3 -m unittest discover -s tests -v
-go test ./...
+venv/bin/python -m unittest discover -s tests -p test_repeater.py -v
 ```
 
 ## 排查问题
 
-先查看控制器输出、`/tmp/s1.log` 和 `/tmp/s1.log.stderr`，确认流水线安装成功。`test.py` 的 `send` 和 `receive` 子命令使用显式参数，可通过 `python3 test.py send --help` 和 `python3 test.py receive --help` 查看用法。
+先查看控制器输出和 `build/p4net/s1.log`，确认流水线安装成功。可用 `python3 test.py send --help` 和 `python3 test.py receive --help` 查看探针参数。
 
-自动测试结束、启动失败或收到退出信号时会清理本次网络。若进程被强制终止，先确认没有其他拓扑运行，再手动清理残留。
+自动测试结束、启动失败或收到退出信号时会清理本次网络。若进程被 SIGKILL 强制终止，可按 [P4Net 拓扑清理步骤](../01_packet_reflector/README.md#排查问题)清理本次运行的资源。

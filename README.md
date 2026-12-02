@@ -4,7 +4,7 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Go Reference](https://pkg.go.dev/badge/github.com/zhh2001/p4runtime-go-controller.svg)](https://pkg.go.dev/github.com/zhh2001/p4runtime-go-controller)
 
-14 个基于 P4_16 和 P4Runtime 的教学案例。每个案例包含 P4 数据面、Go 控制器、网络拓扑、自动验证脚本和中文说明。Case 01 使用 P4Net，Case 02~14 使用 Mininet。
+14 个基于 P4_16 和 P4Runtime 的教学案例。每个案例包含 P4 数据面、Go 控制器、网络拓扑、自动验证脚本和中文说明。Case 01 和 02 使用 P4Net，Case 03~14 使用 Mininet。
 
 ## 学习路径
 
@@ -31,8 +31,8 @@
 
 | 组件       | 要求与安装参考                                                                                                                                                                                                                                                      |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P4Net      | Case 01 通过 `requirements.txt` 安装，系统工具见 [安装说明](https://zhh2001.github.io/p4net/getting-started/installation/)                                                                                                                                          |
-| Mininet    | Case 02~14 使用 Ubuntu 的 `mininet` 软件包和系统 Python                                                                                                                                                                                                             |
+| P4Net      | Case 01 和 02 通过 `requirements.txt` 安装，系统工具见 [安装说明](https://zhh2001.github.io/p4net/getting-started/installation/)                                                                                                                                    |
+| Mininet    | Case 03~14 使用 Ubuntu 的 `mininet` 软件包和系统 Python                                                                                                                                                                                                             |
 | Python     | 使用 `/usr/bin/python3` 创建虚拟环境，报文探针使用标准库原始套接字                                                                                                                                                                                                  |
 | P4C        | 支持 BMv2、v1model 和 P4_16，见 [官方安装说明](https://github.com/p4lang/p4c/blob/main/README.md)                                                                                                                                                                   |
 | BMv2       | 需要支持 Thrift 的 `simple_switch_grpc` 和工具 `simple_switch_CLI`，见 [BMv2 安装说明](https://github.com/p4lang/behavioral-model/blob/main/README.md)及 [gRPC 目标说明](https://github.com/p4lang/behavioral-model/blob/main/targets/simple_switch_grpc/README.md) |
@@ -44,7 +44,7 @@ sudo apt-get update
 sudo apt-get install -y python3-venv iproute2 iputils-ping procps shellcheck
 ```
 
-运行 Case 02~14 或执行全仓 Python 回归测试时，再安装 `mininet`。
+运行 Case 03~14 或执行全仓 Python 回归测试时，再安装 `mininet`。
 
 P4C 和 BMv2 的软件源配置见上游说明。Go 依赖由根目录的 `go.mod` 和 `go.sum` 固定，构建控制器时自动下载。
 
@@ -66,7 +66,7 @@ Reflector probes: sent=92 reflected=92 hosts=1
 SUCCESS: MAC swapping, ingress reflection and complete frames validated
 ```
 
-在案例目录执行 `sudo ./run.sh cli` 可进入相应的交互环境。Case 01 的 P4Net 命令见[案例说明](01_packet_reflector/README.md)。Case 08 还支持 `sudo ./run.sh test direct` 和 `sudo ./run.sh cli direct`。
+在案例目录执行 `sudo ./run.sh cli` 可进入相应的交互环境。P4Net 命令见 [Case 01](01_packet_reflector/README.md) 和 [Case 02](02_repeater/README.md) 的说明。Case 08 还支持 `sudo ./run.sh test direct` 和 `sudo ./run.sh cli direct`。
 
 ## 仓库布局
 
@@ -145,7 +145,7 @@ CI 当前只编译 P4 源码并执行无需启动真实拓扑的检查。P4 编�
 
 ## 排查问题
 
-- 交换机或控制器启动失败时，先查看控制器输出。Case 01 的交换机日志在 `build/p4net/s1.log`，Mininet 案例在 `/tmp/s1.log` 和 `/tmp/s1.log.stderr`。多交换机拓扑按名称生成日志。
+- 交换机或控制器启动失败时，先查看控制器输出。P4Net 案例的交换机日志在 `build/p4net/s1.log`，Mininet 案例在 `/tmp/s1.log` 和 `/tmp/s1.log.stderr`。多交换机拓扑按名称生成日志。
 - 端口被占用：先确认是否有其他拓扑运行。公共运行模块在启动前检查 gRPC 和 Thrift 端口，不会停止已有服务。
 - 找不到交换机时，在案例目录使用 `sudo env P4_SWITCH_PATH=/your/path/simple_switch_grpc ./run.sh`。直接构造 `P4RuntimeSwitch` 时可用 `sw_path` 覆盖环境变量。
 - 找不到 Mininet：检查 `/usr/bin/python3` 能否导入 `mininet`，避免使用未安装该模块的虚拟环境。
