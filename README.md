@@ -4,7 +4,7 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Go Reference](https://pkg.go.dev/badge/github.com/zhh2001/p4runtime-go-controller.svg)](https://pkg.go.dev/github.com/zhh2001/p4runtime-go-controller)
 
-14 个基于 P4_16 和 P4Runtime 的教学案例。每个案例包含 P4 数据面、Go 控制器、网络拓扑、自动验证脚本和中文说明。Case 01 和 02 使用 P4Net，Case 03~14 使用 Mininet。
+14 个基于 P4_16 和 P4Runtime 的教学案例。每个案例包含 P4 数据面、Go 控制器、网络拓扑、自动验证脚本和中文说明。Case 01~03 使用 P4Net，Case 04~14 使用 Mininet。
 
 ## 学习路径
 
@@ -31,8 +31,8 @@
 
 | 组件       | 要求与安装参考                                                                                                                                                                                                                                                      |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P4Net      | Case 01 和 02 通过 `requirements.txt` 安装，系统工具见 [安装说明](https://zhh2001.github.io/p4net/getting-started/installation/)                                                                                                                                    |
-| Mininet    | Case 03~14 使用 Ubuntu 的 `mininet` 软件包和系统 Python                                                                                                                                                                                                             |
+| P4Net      | Case 01~03 通过 `requirements.txt` 安装，系统工具见 [安装说明](https://zhh2001.github.io/p4net/getting-started/installation/)                                                                                                                                       |
+| Mininet    | Case 04~14 使用 Ubuntu 的 `mininet` 软件包和系统 Python                                                                                                                                                                                                             |
 | Python     | 使用 `/usr/bin/python3` 创建虚拟环境，报文探针使用标准库原始套接字                                                                                                                                                                                                  |
 | P4C        | 支持 BMv2、v1model 和 P4_16，见 [官方安装说明](https://github.com/p4lang/p4c/blob/main/README.md)                                                                                                                                                                   |
 | BMv2       | 需要支持 Thrift 的 `simple_switch_grpc` 和工具 `simple_switch_CLI`，见 [BMv2 安装说明](https://github.com/p4lang/behavioral-model/blob/main/README.md)及 [gRPC 目标说明](https://github.com/p4lang/behavioral-model/blob/main/targets/simple_switch_grpc/README.md) |
@@ -44,7 +44,7 @@ sudo apt-get update
 sudo apt-get install -y python3-venv iproute2 iputils-ping procps shellcheck
 ```
 
-运行 Case 03~14 或执行全仓 Python 回归测试时，再安装 `mininet`。
+运行 Case 04~14 或执行全仓 Python 回归测试时，再安装 `mininet`。
 
 P4C 和 BMv2 的软件源配置见上游说明。Go 依赖由根目录的 `go.mod` 和 `go.sum` 固定，构建控制器时自动下载。
 
@@ -66,7 +66,7 @@ Reflector probes: sent=92 reflected=92 hosts=1
 SUCCESS: MAC swapping, ingress reflection and complete frames validated
 ```
 
-在案例目录执行 `sudo ./run.sh cli` 可进入相应的交互环境。P4Net 命令见 [Case 01](01_packet_reflector/README.md) 和 [Case 02](02_repeater/README.md) 的说明。Case 08 还支持 `sudo ./run.sh test direct` 和 `sudo ./run.sh cli direct`。
+在案例目录执行 `sudo ./run.sh cli` 可进入相应的交互环境。各案例 README 说明可用的交互命令。Case 08 还支持 `sudo ./run.sh test direct` 和 `sudo ./run.sh cli direct`。
 
 ## 仓库布局
 
@@ -115,7 +115,7 @@ shellcheck -x common/run_helpers.sh */run.sh
 | ---- | ------------------------------------------------------------------------------------- |
 | 01   | 逐字节核对 92 帧的 MAC 对调、完整内容和份数，检查原入端口反射                         |
 | 02   | 核对双向 174 帧的完整内容、份数和出端口，再验证 ARP 与 ICMP                           |
-| 03   | 核对 124 帧的交付或丢弃，覆盖所有方向、VLAN、入端口过滤和未匹配流量，并运行 `pingAll` |
+| 03   | 核对 124 帧的交付或丢弃，覆盖所有方向、VLAN、入端口过滤和未匹配流量，并运行 `pingall` |
 | 04   | 清空 ARP 后验证解析和互通，核对 300 帧产生的 692 个副本，检查单播、泛洪和入端口过滤   |
 | 05   | 读回 MAC 表并核对端口，两轮 `pingAll` 零丢包，抓包验证学习前泛洪与学习后单播          |
 | 06   | 核对 63 帧 IPv4 与 INT 报文，覆盖所有主机方向、记录上限、长度、校验和与丢弃行为       |

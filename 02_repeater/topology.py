@@ -19,7 +19,11 @@ from p4net.topo import Topology
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from common.p4net_runtime import P4NetRuntime, start_host_probe  # noqa: E402
+from common.p4net_runtime import (
+    P4NetRuntime,
+    check_pingall,
+    start_host_probe,
+)  # noqa: E402
 from common.runtime import Controller, info  # noqa: E402
 
 packets = importlib.import_module("02_repeater.packets")
@@ -196,15 +200,7 @@ def run_test(net: Network, ctrl: Controller) -> int:
         prefix = b"\x02" + uuid.uuid4().bytes[:3]
         probes = packets.make_probes(prefix)
         run_probes(net, ctrl, prefix, probes)
-        results = net.pingall(count=1, timeout=2)
-        if (
-            not isinstance(results, dict)
-            or set(results) != {("h1", "h2"), ("h2", "h1")}
-            or any(reply is not True for reply in results.values())
-        ):
-            raise RuntimeError(
-                f"pingall failed bidirectional IPv4 connectivity: {results}"
-            )
+        check_pingall(net, ("h1", "h2"), timeout=2)
         if ctrl.proc.poll() is not None:
             raise RuntimeError("controller exited during the repeater test")
     except (

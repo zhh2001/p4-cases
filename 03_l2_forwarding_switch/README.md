@@ -15,15 +15,15 @@
 
 ## 文件
 
-| 文件                                                    | 作用                                         |
-| ------------------------------------------------------- | -------------------------------------------- |
-| `main.p4`                                               | 目的 MAC 精确匹配、入端口过滤和默认丢弃      |
-| `controller/main.go`                                    | 安装 pipeline，按主机数量写入 `dmac` 表项    |
-| `topology.py`                                           | 创建拓扑、配置静态 ARP、管理控制器并验证转发 |
-| `packets.py`                                            | 生成逐方向转发和丢弃测试报文                 |
-| `probe.py`                                              | 发送原始帧并捕获完整报文                     |
-| `run.sh`                                                | 编译并启动案例                               |
-| `controller/main_test.go`、`../tests/test_static_l2.py` | 地址、报文证据和失败处理的回归测试           |
+| 文件                                                    | 作用                                                |
+| ------------------------------------------------------- | --------------------------------------------------- |
+| `main.p4`                                               | 目的 MAC 精确匹配、入端口过滤和默认丢弃             |
+| `controller/main.go`                                    | 安装 pipeline，按主机数量写入 `dmac` 表项           |
+| `topology.py`                                           | 创建 P4Net 拓扑、配置静态 ARP、管理控制器并验证转发 |
+| `packets.py`                                            | 生成逐方向转发和丢弃测试报文                        |
+| `probe.py`                                              | 发送原始帧并捕获完整报文                            |
+| `run.sh`                                                | 编译并启动案例                                      |
+| `controller/main_test.go`、`../tests/test_static_l2.py` | 地址、报文证据和失败处理的回归测试                  |
 
 ## P4 与控制器
 
@@ -35,19 +35,19 @@
 
 ## 运行
 
-在案例目录执行：
+首次运行时按[快速开始](../README.md#快速开始)在仓库根目录安装 P4Net。进入案例目录后，可以执行自动测试或启动 P4Net 交互环境。
 
 ```bash
 sudo ./run.sh
 sudo ./run.sh cli
 ```
 
-默认模式检查原始报文并运行 `pingAll`。CLI 模式配置相同的转发表和静态 ARP，可手动执行 `pingall`。
+默认模式检查原始报文，再用 `pingall` 检查每个方向。CLI 模式配置相同的转发表和静态 ARP，可在 `p4net>` 中执行 `pingall`，或者用 `h1 cmd ip neigh show dev h1-eth0` 查看静态邻居表。
 
-先通过 `run.sh` 生成编译产物，也可以指定主机数量：
+用 `run.sh` 生成编译产物后，可以直接指定主机数量。
 
 ```bash
-sudo /usr/bin/python3 topology.py --n-hosts 12 --run-test \
+sudo ../venv/bin/python topology.py --n-hosts 12 --run-test \
     --p4info build/main.p4info.txt --config build/main.json \
     --controller bin/controller
 ```
@@ -65,10 +65,10 @@ L2 probes: sent=124 forwarded=80 dropped=44
 SUCCESS: static L2 forwarding and complete frames validated
 ```
 
-其他主机数量按相同规则生成报文，单主机拓扑只检查丢弃行为，跳过 `pingAll`。从仓库根目录运行回归测试：
+其他主机数量按相同规则生成报文。单主机拓扑只检查丢弃行为，跳过 `pingall`。回归测试在仓库根目录运行。
 
 ```bash
-/usr/bin/python3 -m unittest discover -s tests -p test_static_l2.py -v
+venv/bin/python -m unittest discover -s tests -p test_static_l2.py -v
 go test ./03_l2_forwarding_switch/controller
 ```
 

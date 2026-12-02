@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import ExitStack
 import importlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,15 +15,17 @@ import tempfile
 import time
 import uuid
 
-from mininet.cli import CLI
-from mininet.log import info, setLogLevel
-from mininet.net import Mininet
-from mininet.topo import Topo
+from p4net import Network
+from p4net.topo import Topology
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-from common.p4switch import P4RuntimeSwitch, reset_port_allocators  # noqa: E402
-from common.runtime import Controller, NetworkRuntime  # noqa: E402
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from common.p4net_runtime import (
+    P4NetRuntime,
+    check_pingall,
+    start_host_probe,
+)  # noqa: E402
+from common.runtime import Controller, info  # noqa: E402
 
 packets = importlib.import_module("03_l2_forwarding_switch.packets")
 
@@ -36,51 +38,31 @@ def host_mac(number: int) -> str:
     return packets.host_mac(number)
 
 
-class L2Topo(Topo):
-    def build(self, n_hosts: int = 4, **_opts) -> None:
-        packets.validate_host_count(n_hosts)
-        sw = self.addSwitch("s1", cls=P4RuntimeSwitch, device_id=1)
-        for number in range(1, n_hosts + 1):
-            host = self.addHost(f"h{number}", ip=host_ip(number), mac=host_mac(number))
-            self.addLink(host, sw)
+def build_topology(n_hosts: int = 4) -> Topology:
+    packets.validate_host_count(n_hosts)
+    topo = Topology()
+    sw = topo.add_switch("s1", device_id=1, grpc_port=9559, thrift_port=9090)
+    for number in range(1, n_hosts + 1):
+        host = topo.add_host(f"h{number}", ip=host_ip(number), mac=host_mac(number))
+        topo.add_link(host, sw, port_b=number)
+    return topo
 
 
-def configure_test_interfaces(net: Mininet, n_hosts: int) -> None:
-    for name in (*[f"h{number}" for number in range(1, n_hosts + 1)], "s1"):
-        node = net.get(name)
-        settings = [
-            f"net.ipv6.conf.{intf.name}.disable_ipv6=1"
-            for intf in node.intfList()
-            if intf.name != "lo"
-        ]
-        output, error, code = node.pexec(["sysctl", "-q", "-w", *settings])
-        if code:
-            raise RuntimeError(
-                f"interface command failed: {output.strip()} {error.strip()}"
-            )
-
-
-def populate_arp(net: Mininet, n_hosts: int) -> None:
+def populate_arp(net: Network, n_hosts: int) -> None:
     """Install checked permanent neighbours with one batch per host."""
     packets.validate_host_count(n_hosts)
+    if n_hosts == 1:
+        return
     info("*** Populating static ARP tables\n")
     for number in range(1, n_hosts + 1):
-        host = net.get(f"h{number}")
-        iface = host.defaultIntf().name
+        host = net.host(f"h{number}")
+        iface = next(iter(host.interfaces))
         commands = "".join(
             f"neigh replace {packets.host_ip(peer)} lladdr {host_mac(peer)} nud permanent dev {iface}\n"
             for peer in range(1, n_hosts + 1)
             if peer != number
         )
-        if not commands:
-            continue
-        proc = host.popen(
-            ["ip", "-batch", "-"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
+        proc = start_host_probe(host, ["ip", "-batch", "-"], stdin=subprocess.PIPE)
         try:
             output, error = proc.communicate(input=commands, timeout=5)
             if proc.returncode:
@@ -92,14 +74,14 @@ def populate_arp(net: Mininet, n_hosts: int) -> None:
 
 
 def run_controller(
-    runtime: NetworkRuntime, controller_bin: str, p4info: str, config: str, hosts: int
+    runtime: P4NetRuntime, controller_bin: str, p4info: str, config: str, hosts: int
 ) -> Controller:
     info("*** Launching Go controller\n")
     return runtime.start_controller(
         [
             controller_bin,
             "-addr",
-            "127.0.0.1:9559",
+            runtime.net.switch("s1").bmv2.grpc_address,
             "-p4info",
             p4info,
             "-config",
@@ -174,27 +156,28 @@ def stop_probe(proc: subprocess.Popen) -> None:
 
 
 def run_probes(
-    net: Mininet, ctrl: Controller, prefix: bytes, probes: list[dict], n_hosts: int = 4
+    net: Network, ctrl: Controller, prefix: bytes, probes: list[dict], n_hosts: int = 4
 ) -> None:
     if ctrl.proc.poll() is not None:
         raise RuntimeError("controller exited before the L2 forwarding test")
     packets.validate_host_count(n_hosts)
     duration = 2 + 0.2 * max(0, n_hosts - 4)
     names = [f"h{number}" for number in range(1, n_hosts + 1)]
-    procs = []
-    try:
-        with tempfile.TemporaryDirectory(prefix="p4-static-l2-") as directory:
+    batch_size = 4
+    with tempfile.TemporaryDirectory(prefix="p4-static-l2-") as directory:
+        with ExitStack() as receiver_procs:
             receivers = {}
             for name in names:
-                host = net.get(name)
+                host = net.host(name)
                 ready = Path(directory) / f"{name}-ready"
-                proc = host.popen(
+                proc = start_host_probe(
+                    host,
                     [
-                        "python3",
+                        sys.executable,
                         f"{HERE}/probe.py",
                         "receive",
                         "--iface",
-                        host.defaultIntf().name,
+                        next(iter(host.interfaces)),
                         "--prefix",
                         prefix.hex(),
                         "--seconds",
@@ -202,11 +185,8 @@ def run_probes(
                         "--ready",
                         str(ready),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
                 )
-                procs.append(proc)
+                receiver_procs.callback(stop_probe, proc)
                 receivers[name] = (proc, ready)
             deadline = time.monotonic() + 2 + 0.05 * max(0, n_hosts - 4)
             while not all(
@@ -218,64 +198,65 @@ def run_probes(
                 ):
                     raise RuntimeError("packet receivers did not become ready")
                 time.sleep(0.02)
-            senders = []
-            for name in names:
-                frames = [item["frame"] for item in probes if item["sender"] == name]
-                if not frames:
-                    continue
-                manifest = Path(directory) / f"{name}.json"
-                manifest.write_text(json.dumps([frame.hex() for frame in frames]))
-                host = net.get(name)
-                proc = host.popen(
-                    [
-                        "python3",
-                        f"{HERE}/probe.py",
-                        "send",
-                        "--iface",
-                        host.defaultIntf().name,
-                        "--frames",
-                        str(manifest),
-                    ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-                procs.append(proc)
-                senders.append((proc, len(frames)))
-            for proc, count in senders:
-                reply = read_probe(proc)
-                if type(reply.get("sent")) is not int or reply["sent"] != count:
-                    raise RuntimeError("sender did not confirm all test frames")
+            # Keep all receivers open to detect unexpected copies without
+            # keeping a pipe open for every sender throughout the test.
+            for offset in range(0, n_hosts, batch_size):
+                with ExitStack() as sender_procs:
+                    senders = []
+                    for name in names[offset : offset + batch_size]:
+                        frames = [
+                            item["frame"] for item in probes if item["sender"] == name
+                        ]
+                        if not frames:
+                            continue
+                        manifest = Path(directory) / f"{name}.json"
+                        manifest.write_text(
+                            json.dumps([frame.hex() for frame in frames])
+                        )
+                        host = net.host(name)
+                        proc = start_host_probe(
+                            host,
+                            [
+                                sys.executable,
+                                f"{HERE}/probe.py",
+                                "send",
+                                "--iface",
+                                next(iter(host.interfaces)),
+                                "--frames",
+                                str(manifest),
+                            ],
+                        )
+                        sender_procs.callback(stop_probe, proc)
+                        senders.append((proc, len(frames)))
+                    for proc, count in senders:
+                        reply = read_probe(proc)
+                        if type(reply.get("sent")) is not int or reply["sent"] != count:
+                            raise RuntimeError("sender did not confirm all test frames")
             captured = {
                 name: frame_list(read_probe(proc, timeout=duration + 5))
                 for name, (proc, _) in receivers.items()
             }
-        check_delivery(probes, captured, n_hosts)
-        if ctrl.proc.poll() is not None:
-            raise RuntimeError("controller exited during the L2 forwarding test")
-    finally:
-        for proc in procs:
-            stop_probe(proc)
+    check_delivery(probes, captured, n_hosts)
+    if ctrl.proc.poll() is not None:
+        raise RuntimeError("controller exited during the L2 forwarding test")
 
 
-def run_test(net: Mininet, ctrl: Controller, n_hosts: int = 4) -> int:
+def run_test(net: Network, ctrl: Controller, n_hosts: int = 4) -> int:
     try:
         packets.validate_host_count(n_hosts)
         if ctrl.proc.poll() is not None:
             raise RuntimeError("controller exited before the L2 forwarding test")
-        configure_test_interfaces(net, n_hosts)
         prefix = b"\x02" + uuid.uuid4().bytes[:3]
         probes = packets.make_probes(prefix, n_hosts)
         run_probes(net, ctrl, prefix, probes, n_hosts)
         if n_hosts > 1:
-            dropped = net.pingAll(timeout="2")
-            if type(dropped) not in (int, float) or dropped != 0:
-                raise RuntimeError(
-                    f"pingAll returned a nonzero or invalid drop ratio: {dropped}"
-                )
-            print(f"ping drop ratio: {dropped}%")
+            pairs = check_pingall(
+                net, (f"h{number}" for number in range(1, n_hosts + 1)), timeout=2
+            )
+            print(f"*** Results: 0% dropped ({pairs}/{pairs} received)")
+            print("ping drop ratio: 0.0%")
         else:
-            print("pingAll skipped: single-host topology")
+            print("pingall skipped: single-host topology")
         if ctrl.proc.poll() is not None:
             raise RuntimeError("controller exited during the L2 forwarding test")
     except (
@@ -304,13 +285,11 @@ def main() -> None:
     parser.add_argument("--run-test", action="store_true")
     args = parser.parse_args()
     try:
-        packets.validate_host_count(args.n_hosts)
+        topo = build_topology(args.n_hosts)
     except ValueError as exc:
         parser.error(str(exc))
 
-    setLogLevel("info")
-    reset_port_allocators()
-    with NetworkRuntime(L2Topo(n_hosts=args.n_hosts)) as runtime:
+    with P4NetRuntime(topo, log_dir=HERE / "build" / "p4net") as runtime:
         net = runtime.net
         populate_arp(net, args.n_hosts)
         ctrl = run_controller(
@@ -323,7 +302,7 @@ def main() -> None:
         if args.run_test:
             rc = run_test(net, ctrl, args.n_hosts)
         else:
-            CLI(net)
+            runtime.run_cli()
     sys.exit(rc)
 
 

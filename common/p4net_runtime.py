@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from itertools import permutations
 import os
 from pathlib import Path
 import signal
@@ -81,12 +82,30 @@ class P4NetRuntime(NetworkLifecycle[Network]):
         P4NetShell(self.net, history_file=self.net.log_dir / "history").run()
 
 
-def start_host_probe(host: RunningHost, argv: Sequence[str]) -> subprocess.Popen[str]:
-    """Capture probe output and exit status from a P4Net host namespace."""
+def start_host_probe(
+    host: RunningHost, argv: Sequence[str], *, stdin: int | None = None
+) -> subprocess.Popen[str]:
+    """Capture command output and exit status from a P4Net host namespace."""
     return subprocess.Popen(
         ["ip", "netns", "exec", host.namespace.name, *argv],
+        stdin=stdin,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
     )
+
+
+def check_pingall(net: Network, hosts: Iterable[str], *, timeout: float) -> int:
+    """Require a successful IPv4 ping for every ordered pair of hosts."""
+    expected = set(permutations(hosts, 2))
+    replies = net.pingall(count=1, timeout=timeout)
+    if not isinstance(replies, dict):
+        raise RuntimeError(f"pingall returned invalid results: {replies!r}")
+    reachable = sum(replies.get(pair) is True for pair in expected)
+    if replies.keys() != expected or reachable != len(expected):
+        raise RuntimeError(
+            f"pingall reached {reachable}/{len(expected)} expected host pairs"
+            f" and returned {len(replies)} results"
+        )
+    return reachable
