@@ -26,12 +26,21 @@ h1 -- port 1 -- s1
 
 ## 运行与测试
 
-在案例目录执行：
+首次运行时，在仓库根目录安装 P4Net。系统工具和 BMv2/P4C 安装见[运行环境](../README.md#运行环境)。
+
+```bash
+/usr/bin/python3 -m venv venv
+venv/bin/python -m pip install -r requirements.txt
+```
+
+进入案例目录后，可以执行自动测试或启动 P4Net 交互环境。
 
 ```bash
 sudo ./run.sh
 sudo ./run.sh cli
 ```
+
+`run.sh` 默认使用仓库的 `venv/bin/python`。已有其他环境时，可用 `sudo env P4NET_PYTHON=/path/to/venv/bin/python ./run.sh` 指定解释器。在 `p4net>` 中执行 `h1 cmd ip -br addr` 查看主机接口，执行 `switches` 查看交换机地址和日志路径，执行 `exit` 关闭网络。
 
 默认发送 92 帧。测试覆盖主机地址、未知地址、零地址、广播和组播目的地址，以及 12 种内容，包括 IPv4、IPv6、ARP、单层 VLAN、QinQ、填充字节和 1500 字节载荷。还检查重复帧，以及源 MAC 为主机地址、零地址、广播、组播和源目的地址相同的情况。TTL 为 0 或 1、Hop Limit 为 0 和 IPv4 校验和错误的帧也应完整反射。
 
@@ -47,20 +56,19 @@ SUCCESS: MAC swapping, ingress reflection and complete frames validated
 `topology.py` 支持 `--n-hosts`，范围为 1 到 254。编译后可用多主机拓扑检查不同入端口的回包，确保其他主机没有收到副本：
 
 ```bash
-sudo /usr/bin/python3 topology.py --n-hosts 3 --run-test \
+sudo ../venv/bin/python topology.py --n-hosts 3 --run-test \
     --p4info build/main.p4info.txt --config build/main.json \
     --controller bin/controller
 ```
 
-反射器不会转发到另一主机，主机之间的 `pingAll` 不属于成功判据。在仓库根目录运行回归测试：
+反射器只在同一端口收发，自动验证以逐帧比对为准。回归测试在仓库根目录的虚拟环境中运行。
 
 ```bash
-/usr/bin/python3 -m unittest discover -s tests -v
-go test ./...
+venv/bin/python -m unittest discover -s tests -p test_reflector.py -v
 ```
 
 ## 排查问题
 
-先查看控制器输出、`/tmp/s1.log` 和 `/tmp/s1.log.stderr`，确认流水线安装成功。探针参数可通过 `python3 test.py send --help` 和 `python3 test.py receive --help` 查看。
+先查看控制器输出和 `build/p4net/s1.log`，确认流水线安装成功。探针参数可通过 `python3 test.py send --help` 和 `python3 test.py receive --help` 查看。
 
-自动测试结束、启动失败或收到退出信号时会清理本次网络。若进程被强制终止，先确认没有其他拓扑运行，再手动清理残留。
+自动测试结束、启动失败或收到退出信号时会清理本次网络。若进程被 SIGKILL 强制终止，先用 `ss -ltnp` 和 `ip netns list` 确认本次运行的进程和主机命名空间。停止这些进程后，用 `sudo ip netns delete <主机名>` 删除本次运行的命名空间。

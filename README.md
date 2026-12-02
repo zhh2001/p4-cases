@@ -4,7 +4,7 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Go Reference](https://pkg.go.dev/badge/github.com/zhh2001/p4runtime-go-controller.svg)](https://pkg.go.dev/github.com/zhh2001/p4runtime-go-controller)
 
-14 个基于 P4_16、P4Runtime 和 Mininet 的教学案例。每个案例包含 P4 数据面、Go 控制器、Mininet 拓扑、自动验证脚本和中文说明。
+14 个基于 P4_16 和 P4Runtime 的教学案例。每个案例包含 P4 数据面、Go 控制器、网络拓扑、自动验证脚本和中文说明。Case 01 使用 P4Net，Case 02~14 使用 Mininet。
 
 ## 学习路径
 
@@ -27,12 +27,13 @@
 
 ## 运行环境
 
-本地验证环境为 Ubuntu 24.04、Mininet 2.3.0、Python 3.12 和 Go 1.25。Mininet 拓扑和原始套接字收发需要 root 权限。
+本地验证环境为 Ubuntu 24.04、P4Net 1.13.0、Mininet 2.3.0、Python 3.12 和 Go 1.25。创建网络拓扑和使用原始套接字需要 root 权限。
 
 | 组件       | 要求与安装参考                                                                                                                                                                                                                                                      |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Mininet    | Ubuntu 上安装 `mininet`，拓扑脚本使用系统 Python 的 Mininet 模块                                                                                                                                                                                                    |
-| Python     | 使用 `/usr/bin/python3`，报文探针使用标准库原始套接字                                                                                                                                                                                                               |
+| P4Net      | Case 01 通过 `requirements.txt` 安装，系统工具见 [安装说明](https://zhh2001.github.io/p4net/getting-started/installation/)                                                                                                                                          |
+| Mininet    | Case 02~14 使用 Ubuntu 的 `mininet` 软件包和系统 Python                                                                                                                                                                                                             |
+| Python     | 使用 `/usr/bin/python3` 创建虚拟环境，报文探针使用标准库原始套接字                                                                                                                                                                                                  |
 | P4C        | 支持 BMv2、v1model 和 P4_16，见 [官方安装说明](https://github.com/p4lang/p4c/blob/main/README.md)                                                                                                                                                                   |
 | BMv2       | 需要支持 Thrift 的 `simple_switch_grpc` 和工具 `simple_switch_CLI`，见 [BMv2 安装说明](https://github.com/p4lang/behavioral-model/blob/main/README.md)及 [gRPC 目标说明](https://github.com/p4lang/behavioral-model/blob/main/targets/simple_switch_grpc/README.md) |
 | Go         | `go.mod` 要求 Go 1.25.0 或更高版本，见 [官方安装说明](https://go.dev/doc/install)                                                                                                                                                                                   |
@@ -40,8 +41,10 @@
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y mininet shellcheck
+sudo apt-get install -y python3-venv iproute2 iputils-ping procps shellcheck
 ```
+
+运行 Case 02~14 或执行全仓 Python 回归测试时，再安装 `mininet`。
 
 P4C 和 BMv2 的软件源配置见上游说明。Go 依赖由根目录的 `go.mod` 和 `go.sum` 固定，构建控制器时自动下载。
 
@@ -49,7 +52,10 @@ P4C 和 BMv2 的软件源配置见上游说明。Go 依赖由根目录的 `go.mo
 
 ```bash
 git clone git@github.com:zhh2001/p4-cases.git
-cd p4-cases/01_packet_reflector
+cd p4-cases
+/usr/bin/python3 -m venv venv
+venv/bin/python -m pip install -r requirements.txt
+cd 01_packet_reflector
 sudo ./run.sh
 ```
 
@@ -60,15 +66,17 @@ Reflector probes: sent=92 reflected=92 hosts=1
 SUCCESS: MAC swapping, ingress reflection and complete frames validated
 ```
 
-在案例目录执行 `sudo ./run.sh cli` 可进入 Mininet CLI。Case 08 还支持 `sudo ./run.sh test direct` 和 `sudo ./run.sh cli direct`。
+在案例目录执行 `sudo ./run.sh cli` 可进入相应的交互环境。Case 01 的 P4Net 命令见[案例说明](01_packet_reflector/README.md)。Case 08 还支持 `sudo ./run.sh test direct` 和 `sudo ./run.sh cli direct`。
 
 ## 仓库布局
 
 ```text
 p4-cases/
 ├── go.mod                       # 所有控制器共用的 Go 模块
+├── requirements.txt             # P4Net 依赖
 ├── common/
-│   ├── p4switch.py               # 启动和管理 simple_switch_grpc
+│   ├── p4net_runtime.py          # P4Net 拓扑和主机探针
+│   ├── p4switch.py               # Mininet 的 BMv2 交换机
 │   ├── runtime.py                # 控制器输出、超时与网络清理
 │   └── run_helpers.sh            # 编译和启动的公共 Shell 函数
 ├── tests/                       # 运行生命周期和报文校验的回归测试
@@ -92,8 +100,10 @@ p4-cases/
 在仓库根目录运行无需 root 的检查：
 
 ```bash
-/usr/bin/python3 -m compileall -q common tests ./*/*.py
-/usr/bin/python3 -m unittest discover -s tests -v
+/usr/bin/python3 -m venv --system-site-packages venv
+venv/bin/python -m pip install -r requirements.txt
+venv/bin/python -m compileall -q common tests ./*/*.py
+venv/bin/python -m unittest discover -s tests -v
 go vet ./...
 go test -race ./...
 shellcheck -x common/run_helpers.sh */run.sh
@@ -128,21 +138,21 @@ shellcheck -x common/run_helpers.sh */run.sh
 | --------- | ------------ | ---------------------------------------------------------------- |
 | P4 编译   | Ubuntu 22.04 | 安装 p4lang OBS 二进制包，编译全部 17 份 P4 源码并上传产物       |
 | Go 控制器 | Ubuntu 24.04 | 检查依赖整理后的差异，运行 `go vet` 和 `go test`，构建全部控制器 |
-| Python    | Ubuntu 24.04 | 安装 Mininet，检查语法并运行 `tests/` 中的单元测试               |
+| Python    | Ubuntu 24.04 | 安装 Mininet 和 P4Net，检查语法并运行 `tests/` 中的单元测试      |
 | Shell     | Ubuntu 24.04 | 检查公共脚本和全部案例的 `run.sh`                                |
 
-CI 当前不运行真实 Mininet 和 BMv2 网络。P4 编译任务输出实际编译器版本，本地编译通过后仍需检查 CI 使用的工具链是否通过。
+CI 当前只编译 P4 源码并执行无需启动真实拓扑的检查。P4 编译任务输出实际编译器版本，本地编译通过后仍需检查 CI 使用的工具链是否通过。
 
 ## 排查问题
 
-- 交换机或控制器启动失败：查看控制器输出、`/tmp/s1.log` 和 `/tmp/s1.log.stderr`。多交换机拓扑按交换机名称生成日志。
+- 交换机或控制器启动失败时，先查看控制器输出。Case 01 的交换机日志在 `build/p4net/s1.log`，Mininet 案例在 `/tmp/s1.log` 和 `/tmp/s1.log.stderr`。多交换机拓扑按名称生成日志。
 - 端口被占用：先确认是否有其他拓扑运行。公共运行模块在启动前检查 gRPC 和 Thrift 端口，不会停止已有服务。
-- 找不到交换机：在案例目录使用 `sudo env P4_SWITCH_PATH=/your/path/simple_switch_grpc ./run.sh`。直接创建交换机时可指定 `sw_path`，优先级高于环境变量。
+- 找不到交换机时，在案例目录使用 `sudo env P4_SWITCH_PATH=/your/path/simple_switch_grpc ./run.sh`。直接构造 `P4RuntimeSwitch` 时可用 `sw_path` 覆盖环境变量。
 - 找不到 Mininet：检查 `/usr/bin/python3` 能否导入 `mininet`，避免使用未安装该模块的虚拟环境。
 - Go 工具链不可用：检查 `go version` 和 `go.mod` 的要求。运行脚本会优先使用 `/usr/local/go/bin` 中已安装的 Go。
 - 报文测试失败：按案例 README 对照预期的路由、表项和丢弃规则，检查完整测试日志。
 
-正常退出、测试异常、SIGINT 和 SIGTERM 都会清理本次启动的进程与网络。若进程被 SIGKILL 强制终止，确认没有其他拓扑运行后，再手动执行 `sudo mn -c` 并停止残留的 BMv2 进程。
+正常退出、测试异常、SIGINT 和 SIGTERM 都会清理本次启动的进程与网络。若进程被 SIGKILL 强制终止，按 [Case 01 的排查说明](01_packet_reflector/README.md#排查问题)清理 P4Net 拓扑。对于 Mininet 案例，确认没有其他拓扑运行后，可以手动执行 `sudo mn -c` 并停止残留的 BMv2 进程。
 
 ## 协作
 

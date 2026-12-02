@@ -20,7 +20,7 @@ log() { printf '\033[1;34m[%s]\033[0m %s\n' "$(basename "${CASE_DIR}")" "$*" >&2
 die() { printf '\033[1;31m[ERROR]\033[0m %s\n' "$*" >&2; exit 1; }
 
 require_root() {
-    [[ $EUID -eq 0 ]] || die "This script must run under sudo (mininet needs root)."
+    [[ $EUID -eq 0 ]] || die "Run this script with sudo to create the network topology."
 }
 
 # compile_p4 <main.p4> → ${BUILD_DIR}/{main.json, main.p4info.txt}

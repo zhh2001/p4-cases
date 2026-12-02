@@ -8,7 +8,7 @@
 
 ## 拓扑和控制器
 
-使用 `NetworkRuntime` 管理 Mininet 和控制器：
+Case 01 使用 `P4NetRuntime(topo, log_dir=...)` 启动 P4Net，并由现有 Go 控制器通过 P4Runtime 安装流水线。`runtime.net` 提供 P4Net 的主机和交换机接口，`start_host_probe` 在主机命名空间内运行探针，`runtime.run_cli()` 打开交互环境。Case 02~14 使用 `NetworkRuntime(topo)` 管理 Mininet。两种运行方式使用相同的控制器启动和就绪检查接口。
 
 ```python
 from common.runtime import NetworkRuntime
@@ -25,11 +25,11 @@ with NetworkRuntime(MyTopo()) as runtime:
 
 需要向控制器发送 stdin 命令时，使用 `interactive=True`，再调用 `controller.send("dump")`。Case 08 的计数器读取要求四秒内收到 `dump-done`，未完成的回复会报错。
 
-退出上下文时会停止控制器及其子进程，再关闭网络。网络构建、交换机启动、控制器启动和测试阶段发生异常时都走同一套清理流程。SIGINT 和 SIGTERM 分别返回 130 和 143。进程不响应 SIGTERM 时，三秒后发送 SIGKILL 并回收子进程。
+退出上下文时会停止控制器及其子进程，再关闭网络。网络构建、交换机启动、控制器启动和测试阶段发生异常时都走同一套清理流程。SIGINT 和 SIGTERM 分别返回 130 和 143。若 P4Net 报告清理失败，运行层会重试一次。
 
 ## 交换机路径
 
-默认路径为 `/usr/local/bin/simple_switch_grpc`。可以从案例目录运行：
+P4Net 从 `PATH` 查找 `simple_switch_grpc`，Mininet 适配器默认使用 `/usr/local/bin/simple_switch_grpc`。在案例目录运行时，两者都接受 `P4_SWITCH_PATH` 指定的路径。
 
 ```bash
 sudo env P4_SWITCH_PATH=/your/path/simple_switch_grpc ./run.sh
@@ -37,15 +37,17 @@ sudo env P4_SWITCH_PATH=/your/path/simple_switch_grpc ./run.sh
 
 `P4RuntimeSwitch(..., sw_path="/your/path/simple_switch_grpc")` 的显式参数优先于环境变量。启动前检查 gRPC 和 Thrift 端口占用，已有监听服务时会报错。
 
-默认 gRPC 端口从 9559 开始，Thrift 端口从 9090 开始，同一拓扑内逐台递增。日志位于 `/tmp/s1.log` 和 `/tmp/s1.log.stderr`，其他交换机按名称生成对应文件。不同案例应顺序运行。
+默认 gRPC 端口从 9559 开始，Thrift 端口从 9090 开始，同一拓扑内逐台递增。Case 01 的日志位于 `build/p4net/s1.log`，Mininet 拓扑的日志位于 `/tmp/s1.log` 和 `/tmp/s1.log.stderr`，其他交换机按名称生成对应文件。不同案例应顺序运行。
 
 ## 回归测试
 
-安装 Mininet 后，从仓库根目录使用系统 Python 执行，无需 root：
+安装 Mininet 后，可在仓库根目录创建访问系统 Mininet 的虚拟环境。以下检查以普通用户身份运行。
 
 ```bash
-/usr/bin/python3 -m compileall -q common tests ./*/*.py
-/usr/bin/python3 -m unittest discover -s tests -v
+/usr/bin/python3 -m venv --system-site-packages venv
+venv/bin/python -m pip install -r requirements.txt
+venv/bin/python -m compileall -q common tests ./*/*.py
+venv/bin/python -m unittest discover -s tests -v
 go vet ./...
 go test -race ./...
 shellcheck -x common/run_helpers.sh */run.sh

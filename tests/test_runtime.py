@@ -1,6 +1,7 @@
 """Exercise controller deadlines and cleanup using real subprocesses."""
 
 import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -8,6 +9,9 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+from p4net.network import NetworkError
+
+from common.p4net_runtime import P4NetRuntime
 from common.runtime import Controller, NetworkRuntime, stop_process
 
 
@@ -122,7 +126,7 @@ class NetworkRuntimeTests(unittest.TestCase):
             signum: signal.getsignal(signum)
             for signum in (signal.SIGINT, signal.SIGTERM)
         }
-        net_patch = patch("common.runtime.Mininet")
+        net_patch = patch("mininet.net.Mininet")
         self.network = net_patch.start().return_value
         self.addCleanup(net_patch.stop)
         self.addCleanup(self.assert_handlers_restored)
@@ -183,6 +187,40 @@ class NetworkRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "stop"):
             with NetworkRuntime(object()):
                 pass
+
+
+class P4NetRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        switch_path = patch.dict(os.environ, {"P4_SWITCH_PATH": ""})
+        switch_path.start()
+        self.addCleanup(switch_path.stop)
+
+    def test_interrupted_start_preserves_signal_exit_status(self):
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signum=signum):
+                previous = signal.getsignal(signum)
+
+                def interrupted_start():
+                    os.kill(os.getpid(), signum)
+                    raise NetworkError("startup interrupted")
+
+                with patch("common.p4net_runtime.Network") as network:
+                    network.return_value.start.side_effect = interrupted_start
+                    with self.assertRaises(SystemExit) as caught:
+                        with P4NetRuntime(object(), log_dir=Path("build")):
+                            self.fail("startup was interrupted")
+                self.assertEqual(caught.exception.code, 128 + signum)
+                network.return_value.stop.assert_called_once()
+                self.assertEqual(signal.getsignal(signum), previous)
+
+    def test_failed_cleanup_retries_once(self):
+        with patch("common.p4net_runtime.Network") as network, patch(
+            "common.p4net_runtime.warn"
+        ):
+            network.return_value.stop.side_effect = [NetworkError("stop"), None]
+            with P4NetRuntime(object(), log_dir=Path("build")):
+                pass
+        self.assertEqual(network.return_value.stop.call_count, 2)
 
 
 if __name__ == "__main__":

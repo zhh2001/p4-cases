@@ -7,11 +7,18 @@ from collections.abc import Iterator, Sequence
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
+from typing import Generic, Protocol, TypeVar
 
-from mininet.log import info, warn
-from mininet.net import Mininet
+
+def info(message: str) -> None:
+    print(message, end="", flush=True)
+
+
+def warn(message: str) -> None:
+    print(message, end="", file=sys.stderr, flush=True)
 
 
 def stop_process(proc: subprocess.Popen, timeout: float = 3.0) -> None:
@@ -147,11 +154,20 @@ class Controller:
             self.proc.stdout.close()
 
 
-class NetworkRuntime:
+class _Network(Protocol):
+    def start(self) -> None: ...
+
+    def stop(self) -> None: ...
+
+
+NetworkType = TypeVar("NetworkType", bound=_Network)
+
+
+class NetworkLifecycle(Generic[NetworkType]):
     """Clean up this network and its controllers, including failed startup."""
 
-    def __init__(self, topo) -> None:
-        self.net = Mininet(topo=topo, controller=None, build=False)
+    def __init__(self, net: NetworkType) -> None:
+        self.net = net
         self._controllers: list[Controller] = []
         self._handlers: dict[int, object] = {}
         self._closed = False
@@ -160,12 +176,20 @@ class NetworkRuntime:
     def _interrupt(signum, _frame) -> None:
         raise SystemExit(128 + signum)
 
-    def __enter__(self) -> NetworkRuntime:
+    def _startup_signal(self, signum, frame) -> None:
+        self._interrupt(signum, frame)
+
+    def _start_network(self) -> None:
+        self.net.start()
+
+    def _stop_network(self) -> None:
+        self.net.stop()
+
+    def __enter__(self):
         try:
             for signum in (signal.SIGINT, signal.SIGTERM):
-                self._handlers[signum] = signal.signal(signum, self._interrupt)
-            self.net.build()
-            self.net.start()
+                self._handlers[signum] = signal.signal(signum, self._startup_signal)
+            self._start_network()
         except BaseException:
             self.close()
             raise
@@ -189,10 +213,21 @@ class NetworkRuntime:
                     controller.close()
                 except Exception as exc:
                     warn(f"!!! {controller.label}: cleanup failed: {exc}\n")
-            self.net.stop()
+            self._stop_network()
         finally:
             for signum, handler in self._handlers.items():
                 signal.signal(signum, handler)
 
     def __exit__(self, _exc_type, _exc_value, _traceback) -> None:
         self.close()
+
+
+class NetworkRuntime(NetworkLifecycle):
+    def __init__(self, topo) -> None:
+        from mininet.net import Mininet
+
+        super().__init__(Mininet(topo=topo, controller=None, build=False))
+
+    def _start_network(self) -> None:
+        self.net.build()
+        super()._start_network()

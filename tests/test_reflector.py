@@ -317,16 +317,28 @@ class ReflectorCaptureTests(unittest.TestCase):
 
 class ReflectorProcessTests(unittest.TestCase):
     def test_all_receivers_start_before_sending_and_send_counts_are_required(self):
-        probes = packets.make_probes(PREFIX, 3)
-        for mode in ("complete", "short", "extra", "boolean", "missing", "exited"):
+        for mode in (
+            "complete",
+            "short",
+            "extra",
+            "boolean",
+            "missing",
+            "exited",
+            "batched",
+        ):
             with self.subTest(mode=mode):
+                n_hosts = 5 if mode == "batched" else 3
+                probes = packets.make_probes(PREFIX, n_hosts)
                 net, ctrl = Mock(), Mock()
                 ctrl.proc.poll.side_effect = [None, 1 if mode == "exited" else None]
                 events, children = [], []
 
-                def launch(command, **_opts):
+                def launch(_host, command):
                     role = command[2]
                     name = command[command.index("--iface") + 1].split("-")[0]
+                    if mode == "batched" and role == "send" and name == "h5":
+                        children[n_hosts].stdout.close.assert_called_once()
+                        children[0].stdout.close.assert_not_called()
                     events.append(role)
                     child = Mock(returncode=0)
                     child.poll.return_value = 0
@@ -353,17 +365,16 @@ class ReflectorProcessTests(unittest.TestCase):
                     children.append(child)
                     return child
 
-                nodes = {f"h{number}": Mock() for number in range(1, 4)}
-                net.get.side_effect = nodes.__getitem__
-                for name, node in nodes.items():
-                    node.defaultIntf.return_value.name = f"{name}-eth0"
-                    node.popen.side_effect = launch
-                if mode == "complete":
-                    topology.run_probes(net, ctrl, PREFIX, probes, 3)
-                else:
-                    with self.assertRaises(RuntimeError):
-                        topology.run_probes(net, ctrl, PREFIX, probes, 3)
-                self.assertEqual(events, ["receive"] * 3 + ["send"] * 3)
+                net.host.side_effect = lambda name: Mock(
+                    interfaces={f"{name}-eth0": None}
+                )
+                with patch.object(topology, "start_host_probe", side_effect=launch):
+                    if mode in ("complete", "batched"):
+                        topology.run_probes(net, ctrl, PREFIX, probes, n_hosts)
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            topology.run_probes(net, ctrl, PREFIX, probes, n_hosts)
+                self.assertEqual(events, ["receive"] * n_hosts + ["send"] * n_hosts)
                 for child in children:
                     child.stdout.close.assert_called_once()
                     child.stderr.close.assert_called_once()
@@ -372,10 +383,11 @@ class ReflectorProcessTests(unittest.TestCase):
         net, ctrl, child = Mock(), Mock(), Mock(returncode=9)
         ctrl.proc.poll.return_value = None
         child.poll.return_value = 9
-        net.get.return_value.popen.return_value = child
-        with self.assertRaisesRegex(RuntimeError, "receivers did not become ready"):
-            topology.run_probes(net, ctrl, PREFIX, packets.make_probes(PREFIX))
-        self.assertEqual(net.get.return_value.popen.call_count, 1)
+        net.host.return_value.interfaces = {"h1-eth0": None}
+        with patch.object(topology, "start_host_probe", return_value=child) as launch:
+            with self.assertRaisesRegex(RuntimeError, "receivers did not become ready"):
+                topology.run_probes(net, ctrl, PREFIX, packets.make_probes(PREFIX))
+        self.assertEqual(launch.call_count, 1)
         self.assertEqual(child.stdout.close.call_count, 1)
 
     def test_failed_probes_bad_json_and_timeouts_cannot_mean_zero_packets(self):
@@ -404,9 +416,12 @@ class ReflectorProcessTests(unittest.TestCase):
         net, ctrl, child = Mock(), Mock(), Mock()
         ctrl.proc.poll.return_value = None
         child.poll.return_value = None
-        net.get.return_value.popen.side_effect = [child, OSError("launch failed")]
-        with self.assertRaises(OSError):
-            topology.run_probes(net, ctrl, PREFIX, [], 3)
+        net.host.side_effect = lambda name: Mock(interfaces={f"{name}-eth0": None})
+        with patch.object(
+            topology, "start_host_probe", side_effect=[child, OSError("launch failed")]
+        ):
+            with self.assertRaises(OSError):
+                topology.run_probes(net, ctrl, PREFIX, [], 3)
         child.terminate.assert_called_once()
         child.wait.assert_called_once()
         child.stdin.close.assert_called_once()
@@ -425,20 +440,20 @@ class ReflectorProcessTests(unittest.TestCase):
         ctrl.proc.poll.return_value = 1
         with patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(topology.run_test(net, ctrl), 1)
-        net.get.assert_not_called()
+        net.host.assert_not_called()
         ctrl.proc.poll.return_value = None
         for number in (0, 255, True, "3"):
             with patch("sys.stdout", new=io.StringIO()):
                 self.assertEqual(topology.run_test(net, ctrl, number), 1)
-        with patch.object(topology, "configure_test_interfaces"), patch.object(
-            topology, "run_probes"
-        ), patch("sys.stdout", new=io.StringIO()):
+        with patch.object(topology, "run_probes"), patch(
+            "sys.stdout", new=io.StringIO()
+        ):
             self.assertEqual(topology.run_test(net, ctrl), 0)
-            net.pingAll.assert_not_called()
+            net.pingall.assert_not_called()
             ctrl.proc.poll.side_effect = [None, 1]
             self.assertEqual(topology.run_test(net, ctrl), 1)
 
-    def test_failed_interface_command_and_probe_prevent_success(self):
+    def test_failed_probe_prevents_success(self):
         net, ctrl = Mock(), Mock()
         ctrl.proc.poll.return_value = None
         for failure in (
@@ -446,35 +461,30 @@ class ReflectorProcessTests(unittest.TestCase):
             RuntimeError("probe failed"),
             subprocess.TimeoutExpired("probe", 4),
         ):
-            with patch.object(topology, "configure_test_interfaces"), patch.object(
-                topology, "run_probes", side_effect=failure
-            ), patch("sys.stdout", new=io.StringIO()) as output:
+            with patch.object(topology, "run_probes", side_effect=failure), patch(
+                "sys.stdout", new=io.StringIO()
+            ) as output:
                 self.assertEqual(topology.run_test(net, ctrl), 1)
                 self.assertNotIn("SUCCESS:", output.getvalue())
-                net.pingAll.assert_not_called()
-        net.get.return_value.intfList.return_value = []
-        net.get.return_value.pexec.return_value = ("", "denied", 1)
-        with patch("sys.stdout", new=io.StringIO()):
-            self.assertEqual(topology.run_test(net, ctrl), 1)
-        net.pingAll.assert_not_called()
+                net.pingall.assert_not_called()
 
-    def test_interface_changes_are_checked_and_exclude_loopback(self):
-        net = Mock()
-        nodes = {name: Mock() for name in ("h1", "h2", "s1")}
-        net.get.side_effect = nodes.__getitem__
-        for name, node in nodes.items():
-            interfaces = [Mock(), Mock()]
-            interfaces[0].name, interfaces[1].name = "lo", f"{name}-eth0"
-            node.intfList.return_value = interfaces
-            node.pexec.return_value = ("", "", 0)
-        topology.configure_test_interfaces(net, 2)
-        for name, node in nodes.items():
-            node.pexec.assert_called_once_with(
-                ["sysctl", "-q", "-w", f"net.ipv6.conf.{name}-eth0.disable_ipv6=1"]
-            )
-        nodes["h1"].pexec.return_value = ("", "denied", 1)
-        with self.assertRaises(RuntimeError):
-            topology.configure_test_interfaces(net, 2)
+    def test_topology_preserves_host_addresses_and_switch_ports(self):
+        topo = topology.build_topology(254)
+        topo.validate()
+        self.assertEqual(len(topo.hosts), 254)
+        self.assertEqual(len(topo.links), 254)
+        switch = topo.switches["s1"]
+        self.assertEqual(
+            (switch.device_id, switch.grpc_port, switch.thrift_port), (1, 9559, 9090)
+        )
+        for number, link in enumerate(topo.links, 1):
+            name = f"h{number}"
+            host = topo.hosts[name]
+            self.assertEqual(host.ip, packets.host_ip(number) + "/24")
+            self.assertEqual(host.mac, packets.host_mac(number))
+            self.assertIsNone(host.ip6)
+            self.assertEqual((link.a.node, link.a.iface_name), (name, f"{name}-eth0"))
+            self.assertEqual((link.b.node, link.b.port), ("s1", number))
 
     def test_bad_manifests_and_partial_sends_fail(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(
