@@ -223,19 +223,49 @@ class ProcessTests(unittest.TestCase):
             probe.receive_frames("missing", "02", 3, "absent")
 
     def test_launch_failure_makes_the_case_fail(self):
+        child = Mock()
+        child.poll.return_value = None
+        hosts = {name: Mock(interfaces={f"{name}-eth0": None}) for name in ("h1", "h2")}
         net = Mock()
-        net.get.return_value.popen.side_effect = OSError("capture launch failed")
-        with patch("sys.stdout", new=io.StringIO()):
+        net.host.side_effect = hosts.__getitem__
+        with patch.object(
+            topology,
+            "start_host_probe",
+            side_effect=[child, OSError("capture launch failed")],
+        ) as start, patch("sys.stdout", new=io.StringIO()) as output:
             self.assertEqual(topology.run_test(net), 1)
+        self.assertIn("capture launch failed", output.getvalue())
+        self.assertEqual(start.call_count, 2)
+        for name, call in zip(hosts, start.call_args_list, strict=True):
+            host, command = call.args
+            self.assertIs(host, hosts[name])
+            self.assertEqual(command[2:5], ["receive", "--iface", f"{name}-eth0"])
+        child.terminate.assert_called_once()
+        child.wait.assert_called_once_with(timeout=1)
+        child.stdout.close.assert_called_once()
+        child.stderr.close.assert_called_once()
 
-    def test_mtu_configuration_failure_is_not_ignored(self):
-        intf1, intf2 = Mock(), Mock()
-        intf1.node.name = "h1"
-        intf2.node.name = "s1"
-        intf1.node.pexec.return_value = ("", "permission denied", 1)
-        net = Mock(links=[Mock(intf1=intf1, intf2=intf2)])
-        with self.assertRaisesRegex(RuntimeError, "MTU"):
-            topology.configure_mtu(net)
+    def test_p4net_host_links_declare_ingress_and_egress_mtu(self):
+        topo = topology.build_topology()
+        topo.validate()
+        switch = topo.switches["s1"]
+        self.assertEqual(
+            (switch.device_id, switch.grpc_port, switch.thrift_port), (1, 9559, 9090)
+        )
+        self.assertEqual(
+            {name: (host.ip, host.mac) for name, host in topo.hosts.items()},
+            {
+                "h1": ("10.0.0.1/24", "00:00:00:00:00:01"),
+                "h2": ("10.0.0.2/24", "00:00:00:00:00:02"),
+            },
+        )
+        self.assertEqual(
+            {
+                (link.a.node, link.a.iface_name, link.b.node, link.b.port, link.mtu)
+                for link in topo.links
+            },
+            {("h1", "h1-eth0", "s1", 1, 1500), ("h2", "h2-eth0", "s1", 2, 1600)},
+        )
 
 
 if __name__ == "__main__":

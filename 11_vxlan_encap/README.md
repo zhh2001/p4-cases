@@ -58,7 +58,7 @@ entry, err := tableentry.NewBuilder(p, "MyIngress.vtep").
 
 ## MTU
 
-封装增加 50 字节。拓扑将 h1 接入链路的两端 MTU 保持为 1500，将 s1 到 h2 链路的两端 MTU 设置为 1600，为标准内层帧预留封装空间。配置失败会终止启动并清理本次网络。
+封装增加 50 字节。P4Net 创建链路时，把 h1 接入链路两端的 MTU 设为 1500，把 s1 到 h2 链路两端的 MTU 设为 1600，为标准内层帧预留封装空间。配置失败会终止启动并清理本次网络。
 
 自动测试最大内层帧为 1514 字节，封装后为 1564 字节，外层 IPv4 长度为 1550 字节，可通过 MTU 1600 的链路。
 
@@ -76,6 +76,8 @@ entry, err := tableentry.NewBuilder(p, "MyIngress.vtep").
 | `run.sh`             | 编译并运行自动测试或交互模式                     |
 
 ## 运行和验证
+
+首次运行时按[快速开始](../README.md#快速开始)在仓库根目录安装 P4Net。
 
 ```bash
 cd 11_vxlan_encap
@@ -109,16 +111,23 @@ unmatched-1514: received=0/5, expected=0
 SUCCESS: VXLAN lengths, checksum, outer headers and inner frames match expectations
 ```
 
-交互模式：
+使用以下命令打开 P4Net 交互环境。
 
 ```bash
 sudo ./run.sh cli
 ```
 
-在仓库根目录运行无需交换机的测试：
+在交互环境中可查看主机接口的 MTU。
+
+```text
+h1 cmd ip -o link show dev h1-eth0
+h2 cmd ip -o link show dev h2-eth0
+```
+
+在仓库根目录运行无需交换机的测试。
 
 ```bash
-/usr/bin/python3 -m unittest discover -s tests -p test_vxlan_encap.py -v
+venv/bin/python -m unittest discover -s tests -p test_vxlan_encap.py -v
 ```
 
 ## 范围
