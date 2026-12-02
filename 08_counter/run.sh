@@ -3,7 +3,7 @@
 #
 #   sudo ./run.sh                # indirect counter test
 #   sudo ./run.sh test direct    # direct counter test
-#   sudo ./run.sh cli indirect   # mininet CLI
+#   sudo ./run.sh cli indirect   # open the P4Net shell
 
 set -euo pipefail
 
@@ -13,7 +13,6 @@ REPO_ROOT="$(cd "${CASE_DIR}/.." && pwd)"
 # shellcheck source=/dev/null
 source "${REPO_ROOT}/common/run_helpers.sh"
 require_root
-trap_cleanup
 
 MODE="${1:-test}"
 VARIANT="${2:-indirect}"
@@ -25,6 +24,7 @@ case "${VARIANT}" in
     indirect|direct) ;;
     *) die "Counter variant must be indirect or direct" ;;
 esac
+require_p4net_python "${REPO_ROOT}"
 compile_p4 "${CASE_DIR}/${VARIANT}_counter.p4"
 
 BIN_DIR="${CASE_DIR}/bin"
@@ -37,8 +37,8 @@ if [[ "${MODE}" == "test" ]]; then
     EXTRA+=(--run-test)
 fi
 
-log "Starting mininet + ${VARIANT} counter controller + (optional) frame test"
-start_topology "${CASE_DIR}/topology.py" \
+log "Starting P4Net and the ${VARIANT} counter controller"
+exec "${P4NET_PYTHON}" "${CASE_DIR}/topology.py" \
     --p4info "${BUILD_DIR}/${VARIANT}_counter.p4info.txt" \
     --config "${BUILD_DIR}/${VARIANT}_counter.json" \
     --controller "${BIN_DIR}/controller" \

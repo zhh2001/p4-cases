@@ -181,11 +181,34 @@ class CounterProcessTests(unittest.TestCase):
         ctrl = Mock()
         ctrl.proc.poll.return_value = None
         net = Mock()
-        net.get.return_value.popen.side_effect = OSError("capture launch failed")
-        with patch.object(topology, "dump_counters", return_value={}), patch(
-            "sys.stdout", new=io.StringIO()
-        ):
+        net.host.return_value.interfaces = {"h1-eth0": None}
+        with patch.object(topology, "dump_counters", return_value={}), patch.object(
+            topology, "start_host_probe", side_effect=OSError("capture launch failed")
+        ), patch("sys.stdout", new=io.StringIO()) as output:
             self.assertEqual(topology.run_test(net, ctrl), 1)
+        self.assertIn("capture launch failed", output.getvalue())
+
+    def test_second_capture_launch_failure_closes_first_capture(self):
+        child = Mock()
+        child.poll.return_value = None
+        hosts = {name: Mock(interfaces={f"{name}-eth0": None}) for name in ("h1", "h2")}
+        net = Mock()
+        net.host.side_effect = hosts.__getitem__
+        with patch.object(topology, "dump_counters", return_value={}), patch.object(
+            topology,
+            "start_host_probe",
+            side_effect=[child, OSError("capture launch failed")],
+        ) as start, self.assertRaisesRegex(OSError, "capture launch failed"):
+            topology.run_burst(net, Mock(), PREFIX, {})
+        self.assertEqual(start.call_count, 2)
+        for name, call in zip(hosts, start.call_args_list, strict=True):
+            host, command = call.args
+            self.assertIs(host, hosts[name])
+            self.assertEqual(command[2:5], ["receive", "--iface", f"{name}-eth0"])
+        child.terminate.assert_called_once()
+        child.wait.assert_called_once_with(timeout=1)
+        child.stdout.close.assert_called_once()
+        child.stderr.close.assert_called_once()
 
     def test_controller_exit_and_burst_errors_fail_the_case(self):
         ctrl = Mock()
@@ -205,38 +228,27 @@ class CounterProcessTests(unittest.TestCase):
             ):
                 self.assertEqual(topology.run_test(Mock(), ctrl), 1)
 
-    def test_host_configuration_failure_is_reported(self):
-        net = Mock()
-        net.get.return_value.intfList.return_value = [Mock(name="h1-eth0")]
-        net.get.return_value.pexec.return_value = ("", "denied", 1)
-        with self.assertRaises(RuntimeError):
-            topology.configure_test_interfaces(net)
-
-    def test_ipv6_configuration_only_changes_interfaces_owned_by_the_topology(self):
-        nodes = {}
-        for name, interfaces in (
-            ("h1", ["h1-eth0"]),
-            ("h2", ["h2-eth0"]),
-            ("s1", ["lo", "s1-eth1", "s1-eth2"]),
-        ):
-            node = Mock()
-            node.intfList.return_value = []
-            for iface in interfaces:
-                intf = Mock()
-                intf.name = iface
-                node.intfList.return_value.append(intf)
-            node.pexec.return_value = ("", "", 0)
-            nodes[name] = node
-        net = Mock()
-        net.get.side_effect = nodes.__getitem__
-        topology.configure_test_interfaces(net)
-        for name, node in nodes.items():
-            expected = [
-                f"net.ipv6.conf.{intf.name}.disable_ipv6=1"
-                for intf in node.intfList.return_value
-                if intf.name != "lo"
-            ]
-            node.pexec.assert_called_once_with(["sysctl", "-q", "-w", *expected])
+    def test_p4net_links_keep_the_counted_ingress_ports(self):
+        topo = topology.build_topology()
+        topo.validate()
+        switch = topo.switches["s1"]
+        self.assertEqual(
+            (switch.device_id, switch.grpc_port, switch.thrift_port), (1, 9559, 9090)
+        )
+        self.assertEqual(
+            {name: (host.ip, host.mac, host.ip6) for name, host in topo.hosts.items()},
+            {
+                "h1": ("10.0.0.1/24", "00:00:00:00:00:01", None),
+                "h2": ("10.0.0.2/24", "00:00:00:00:00:02", None),
+            },
+        )
+        self.assertEqual(
+            {
+                (link.a.node, link.a.iface_name, link.b.node, link.b.port)
+                for link in topo.links
+            },
+            {("h1", "h1-eth0", "s1", 1), ("h2", "h2-eth0", "s1", 2)},
+        )
 
 
 class CounterProbeTests(unittest.TestCase):

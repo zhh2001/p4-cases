@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Check bidirectional forwarding and per-port packet and byte counters."""
+"""Check bidirectional forwarding and per-port counters on P4Net."""
 
 from __future__ import annotations
 
 import argparse
 from collections import Counter
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -15,34 +14,34 @@ import tempfile
 import time
 import uuid
 
-from mininet.cli import CLI
-from mininet.log import info, setLogLevel
-from mininet.topo import Topo
+from p4net import Network
+from p4net.topo import Topology
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-from common.p4switch import P4RuntimeSwitch  # noqa: E402
-from common.runtime import Controller, NetworkRuntime  # noqa: E402
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from common.p4net_runtime import P4NetRuntime, start_host_probe  # noqa: E402
+from common.runtime import Controller, info  # noqa: E402
 
 
-class CounterTopo(Topo):
-    def build(self, **_opts) -> None:
-        sw = self.addSwitch("s1", cls=P4RuntimeSwitch, device_id=1)
-        h1 = self.addHost("h1", ip="10.0.0.1/24", mac="00:00:00:00:00:01")
-        h2 = self.addHost("h2", ip="10.0.0.2/24", mac="00:00:00:00:00:02")
-        self.addLink(h1, sw)
-        self.addLink(h2, sw)
+def build_topology() -> Topology:
+    topo = Topology()
+    switch = topo.add_switch("s1", device_id=1, grpc_port=9559, thrift_port=9090)
+    h1 = topo.add_host("h1", ip="10.0.0.1/24", mac="00:00:00:00:00:01")
+    h2 = topo.add_host("h2", ip="10.0.0.2/24", mac="00:00:00:00:00:02")
+    topo.add_link(h1, switch, port_b=1)
+    topo.add_link(h2, switch, port_b=2)
+    return topo
 
 
 def start_controller(
-    runtime: NetworkRuntime, controller_bin: str, p4info: str, config: str
+    runtime: P4NetRuntime, controller_bin: str, p4info: str, config: str
 ) -> Controller:
     info("*** Launching Go controller (counter reader)\n")
     return runtime.start_controller(
         [
             controller_bin,
             "-addr",
-            "127.0.0.1:9559",
+            runtime.net.switch("s1").bmv2.grpc_address,
             "-p4info",
             p4info,
             "-config",
@@ -54,19 +53,6 @@ def start_controller(
 
 def wait_ready(proc: Controller, timeout: float = 15.0) -> bool:
     return proc.wait_ready("counter ready", timeout)
-
-
-def configure_test_interfaces(net) -> None:
-    for name in ("h1", "h2", "s1"):
-        node = net.get(name)
-        settings = [
-            f"net.ipv6.conf.{intf.name}.disable_ipv6=1"
-            for intf in node.intfList()
-            if intf.name != "lo"
-        ]
-        output, error, code = node.pexec(["sysctl", "-q", "-w", *settings])
-        if code:
-            raise RuntimeError(f"cannot configure {name}: {output} {error}")
 
 
 def dump_counters(proc: Controller) -> dict[int, dict[str, int]]:
@@ -184,7 +170,7 @@ def stop_probe(proc: subprocess.Popen) -> None:
 
 
 def run_burst(
-    net, ctrl: Controller, prefix: bytes, frames: dict[int, list[bytes]]
+    net: Network, ctrl: Controller, prefix: bytes, frames: dict[int, list[bytes]]
 ) -> None:
     before = dump_counters(ctrl)
     procs = []
@@ -192,23 +178,21 @@ def run_burst(
         with tempfile.TemporaryDirectory(prefix="p4-counter-") as directory:
             receivers = {}
             for name in ("h1", "h2"):
-                host = net.get(name)
+                host = net.host(name)
                 ready = Path(directory) / f"{name}-ready"
-                proc = host.popen(
+                proc = start_host_probe(
+                    host,
                     [
-                        "python3",
+                        sys.executable,
                         f"{HERE}/probe.py",
                         "receive",
                         "--iface",
-                        host.defaultIntf().name,
+                        next(iter(host.interfaces)),
                         "--prefix",
                         prefix.hex(),
                         "--ready",
                         str(ready),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
                 )
                 procs.append(proc)
                 receivers[name] = (proc, ready)
@@ -225,20 +209,18 @@ def run_burst(
             for port, sent in frames.items():
                 manifest = Path(directory) / f"port-{port}.json"
                 manifest.write_text(json.dumps([frame.hex() for frame in sent]))
-                host = net.get(f"h{port}")
-                proc = host.popen(
+                host = net.host(f"h{port}")
+                proc = start_host_probe(
+                    host,
                     [
-                        "python3",
+                        sys.executable,
                         f"{HERE}/probe.py",
                         "send",
                         "--iface",
-                        host.defaultIntf().name,
+                        next(iter(host.interfaces)),
                         "--frames",
                         str(manifest),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
                 )
                 procs.append(proc)
                 reply = read_probe(proc)
@@ -257,7 +239,7 @@ def run_burst(
         raise RuntimeError("controller exited during the counter test")
 
 
-def run_test(net, ctrl: Controller) -> int:
+def run_test(net: Network, ctrl: Controller) -> int:
     try:
         if ctrl.proc.poll() is not None:
             raise RuntimeError("controller exited before the counter test")
@@ -292,18 +274,14 @@ def main() -> None:
     parser.add_argument("--run-test", action="store_true")
     args = parser.parse_args()
 
-    setLogLevel("info")
-    with NetworkRuntime(CounterTopo()) as runtime:
-        net = runtime.net
-        if args.run_test:
-            configure_test_interfaces(net)
+    with P4NetRuntime(build_topology(), log_dir=HERE / "build" / "p4net") as runtime:
         ctrl = start_controller(runtime, args.controller, args.p4info, args.config)
         if not wait_ready(ctrl):
             print("!!! controller did not reach ready state")
             sys.exit(2)
-        rc = run_test(net, ctrl) if args.run_test else 0
+        rc = run_test(runtime.net, ctrl) if args.run_test else 0
         if not args.run_test:
-            CLI(net)
+            runtime.run_cli()
     sys.exit(rc)
 
 

@@ -76,8 +76,9 @@ class RunHelpersTests(unittest.TestCase):
             "info.write_text(source.read_text())\n"
             "config.write_text(source.read_text())\n"
         )
-        fake_topology = commands / "python3"
-        fake_topology.write_text(
+        fixture_python = fixture / "venv/bin/python"
+        fixture_python.parent.mkdir(parents=True)
+        fixture_python.write_text(
             f"#!{sys.executable}\n"
             "from pathlib import Path\nimport sys\n"
             "args = sys.argv[1:]\n"
@@ -87,10 +88,7 @@ class RunHelpersTests(unittest.TestCase):
             "print(config.name + ':' + config.read_text())\n"
         )
         fake_compiler.chmod(0o755)
-        fake_topology.chmod(0o755)
-        fixture_python = fixture / "venv/bin/python"
-        fixture_python.parent.mkdir(parents=True)
-        fixture_python.symlink_to(fake_topology)
+        fixture_python.chmod(0o755)
         environment = dict(os.environ, PATH=f"{commands}:{os.environ['PATH']}")
         environment.pop("P4NET_PYTHON", None)
         for case, stem, options in (

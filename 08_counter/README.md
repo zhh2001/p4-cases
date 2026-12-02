@@ -23,13 +23,13 @@
 | `indirect_counter.p4` | 按入端口索引计数，并执行双向转发                    |
 | `direct_counter.p4`   | 通过两条转发表项统计各入端口                        |
 | `controller/main.go`  | 安装流水线、配置直接 counter 的表项，并按需读取计数 |
-| `topology.py`         | 启动两台主机和一台交换机，验证转发及计数            |
+| `topology.py`         | 启动 P4Net 拓扑，验证双向转发及入端口计数           |
 | `probe.py`            | 发送原始以太网帧，捕获带有本轮标记的入站帧          |
 | `run.sh`              | 选择 counter 类型，编译并启动测试或交互模式         |
 
 ## 运行
 
-在本目录执行：
+首次运行时按[快速开始](../README.md#快速开始)在仓库根目录安装 P4Net，再到本目录运行。
 
 ```bash
 # 默认运行间接 counter 的自动测试
@@ -38,12 +38,14 @@ sudo ./run.sh
 # 运行直接 counter 的自动测试
 sudo ./run.sh test direct
 
-# 进入 Mininet CLI
+# 打开 P4Net 交互环境
 sudo ./run.sh cli
 sudo ./run.sh cli direct
 ```
 
-交互模式可用 `h1 ping -c 3 10.0.0.2` 检查连通性。自动测试使用原始以太网帧，不依赖 ARP 解析。
+在 P4Net 交互环境中执行 `h1 cmd ping -c 3 10.0.0.2` 可检查连通性。自动测试直接发送原始以太网帧。
+
+在另一个终端运行 `simple_switch_CLI --thrift-port 9090` 可读取当前计数。间接模式执行 `counter_read MyIngress.port_counter 1`，端口 2 使用索引 `2`。直接模式先执行 `table_dump MyIngress.count_table` 查找入端口对应的表项句柄，再执行 `counter_read MyIngress.direct_port_counter <十进制句柄>`。
 
 ## 自动验证
 
@@ -57,7 +59,7 @@ sudo ./run.sh cli direct
 - 另一入端口的包数和字节数保持不变
 - 空闲阶段两个端口的计数均保持不变
 
-字节数包含以太网头，不包含前导码和 FCS。测试使用前后增量，不要求计数器初始值为零。自动测试会关闭本次拓扑接口的 IPv6，避免邻居发现报文影响精确计数。交互模式保留正常的主机网络配置。
+字节数包含以太网头，不包含前导码和 FCS。测试使用前后增量，不要求计数器初始值为零。P4Net 在本案例的 IPv4 链路上关闭 IPv6，避免邻居发现报文影响精确计数。
 
 成功时输出：
 
