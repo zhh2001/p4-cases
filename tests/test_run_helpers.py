@@ -124,7 +124,7 @@ class RunHelpersTests(unittest.TestCase):
                         (directory / "build/main.json").read_text(), "stale pipeline"
                     )
 
-    def test_term_and_int_stop_only_owned_topology(self):
+    def test_shutdown_signals_stop_only_owned_topology(self):
         sentinel = subprocess.Popen(
             [
                 "python3",
@@ -135,7 +135,7 @@ class RunHelpersTests(unittest.TestCase):
         )
         self.addCleanup(sentinel.wait)
         self.addCleanup(sentinel.terminate)
-        for signum in (signal.SIGTERM, signal.SIGINT):
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             with self.subTest(signum=signum):
                 ready = self.directory / f"ready-{signum}"
                 cleaned = self.directory / f"cleaned-{signum}"
@@ -169,9 +169,11 @@ class RunHelpersTests(unittest.TestCase):
                         os.kill(child_pid, 0)
                     self.assertIsNone(sentinel.poll())
                 finally:
-                    if shell.poll() is None:
+                    try:
                         os.killpg(shell.pid, signal.SIGKILL)
-                        shell.wait()
+                    except ProcessLookupError:
+                        pass
+                    shell.wait()
 
 
 if __name__ == "__main__":

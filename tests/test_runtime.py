@@ -123,9 +123,11 @@ class ControllerTests(unittest.TestCase):
 
 class NetworkRuntimeTests(unittest.TestCase):
     def setUp(self):
+        previous = signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        self.addCleanup(signal.signal, signal.SIGHUP, previous)
         self.handlers = {
             signum: signal.getsignal(signum)
-            for signum in (signal.SIGINT, signal.SIGTERM)
+            for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
         }
         net_patch = patch("mininet.net.Mininet")
         self.network = net_patch.start().return_value
@@ -173,15 +175,34 @@ class NetworkRuntimeTests(unittest.TestCase):
         self.network.stop.assert_called_once()
 
     def test_signal_exits_through_cleanup(self):
-        for signum in (signal.SIGINT, signal.SIGTERM):
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             with self.subTest(signum=signum):
                 self.network.reset_mock()
-                with self.assertRaises(SystemExit) as caught:
-                    with NetworkRuntime(object()):
+                with patch(
+                    "common.runtime.Controller"
+                ) as controller, self.assertRaises(SystemExit) as caught:
+                    with NetworkRuntime(object()) as runtime:
+                        runtime.start_controller(["controller"])
+                        self.assertTrue(callable(signal.getsignal(signum)))
                         os.kill(os.getpid(), signum)
                 self.assertEqual(caught.exception.code, 128 + signum)
+                controller.return_value.close.assert_called_once()
                 self.network.stop.assert_called_once()
                 self.assert_handlers_restored()
+
+    def test_existing_hangup_handlers_are_preserved(self):
+        def custom_handler(_signum, _frame):
+            pass
+
+        for handler in (signal.SIG_IGN, custom_handler):
+            with self.subTest(handler=handler):
+                previous = signal.signal(signal.SIGHUP, handler)
+                try:
+                    with NetworkRuntime(object()):
+                        self.assertEqual(signal.getsignal(signal.SIGHUP), handler)
+                    self.assertEqual(signal.getsignal(signal.SIGHUP), handler)
+                finally:
+                    signal.signal(signal.SIGHUP, previous)
 
     def test_stop_error_still_restores_signal_handlers(self):
         self.network.stop.side_effect = RuntimeError("stop")
@@ -192,12 +213,14 @@ class NetworkRuntimeTests(unittest.TestCase):
 
 class P4NetRuntimeTests(unittest.TestCase):
     def setUp(self):
+        previous = signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        self.addCleanup(signal.signal, signal.SIGHUP, previous)
         switch_path = patch.dict(os.environ, {"P4_SWITCH_PATH": ""})
         switch_path.start()
         self.addCleanup(switch_path.stop)
 
     def test_interrupted_start_preserves_signal_exit_status(self):
-        for signum in (signal.SIGINT, signal.SIGTERM):
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             with self.subTest(signum=signum):
                 previous = signal.getsignal(signum)
 
@@ -205,6 +228,7 @@ class P4NetRuntimeTests(unittest.TestCase):
                     self.assertIsNot(
                         threading.current_thread(), threading.main_thread()
                     )
+                    self.assertTrue(callable(signal.getsignal(signum)))
                     os.kill(os.getpid(), signum)
                     raise NetworkError("startup interrupted")
 

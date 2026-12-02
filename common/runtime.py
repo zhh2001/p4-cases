@@ -187,7 +187,11 @@ class NetworkLifecycle(Generic[NetworkType]):
 
     def __enter__(self):
         try:
-            for signum in (signal.SIGINT, signal.SIGTERM):
+            shutdown_signals = (signal.SIGINT, signal.SIGTERM)
+            # Preserve nohup and callers' hangup handlers.
+            if signal.getsignal(signal.SIGHUP) == signal.SIG_DFL:
+                shutdown_signals += (signal.SIGHUP,)
+            for signum in shutdown_signals:
                 self._handlers[signum] = signal.signal(signum, self._startup_signal)
             self._start_network()
         except BaseException:

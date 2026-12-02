@@ -28,6 +28,8 @@ require_p4net_python() {
     P4NET_PYTHON="${P4NET_PYTHON:-${repo_root}/venv/bin/python}"
     [[ -f "${P4NET_PYTHON}" && -x "${P4NET_PYTHON}" ]] || \
         die "Python environment not found at ${P4NET_PYTHON}. See the repository README."
+    # Avoid a final buffered write to a disconnected terminal after cleanup.
+    export PYTHONUNBUFFERED=1
 }
 
 # compile_p4 <main.p4> → ${BUILD_DIR}/{main.json, main.p4info.txt}
@@ -69,6 +71,7 @@ kill_topology() {
 
 trap_cleanup() {
     trap kill_topology EXIT
+    trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
 }

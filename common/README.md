@@ -25,7 +25,7 @@ with NetworkRuntime(MyTopo()) as runtime:
 
 需要向控制器发送 stdin 命令时，使用 `interactive=True`，再调用 `controller.send("dump")`。Case 08 的计数器读取要求四秒内收到 `dump-done`，未完成的回复会报错。
 
-退出上下文时会停止控制器及其子进程，再关闭网络。网络构建、交换机启动、控制器启动和测试阶段发生异常时都走同一套清理流程。SIGINT 和 SIGTERM 分别返回 130 和 143。若 P4Net 报告清理失败，运行层会重试一次。
+退出上下文时会停止控制器及其子进程，再关闭网络。网络构建、交换机启动、控制器启动和测试阶段发生异常时都走同一套清理流程。SIGHUP、SIGINT 和 SIGTERM 触发清理，分别返回 129、130 和 143。若 P4Net 报告清理失败，运行层会重试一次。
 
 ## 交换机路径
 
