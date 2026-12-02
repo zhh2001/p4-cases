@@ -1,25 +1,11 @@
 #!/usr/bin/env python3
-"""Mininet topology for Case 06: In-band Network Telemetry.
-
-Three switches (s1..s3), four hosts (h1..h4). Link order is chosen so
-that the mininet-assigned port numbers match the per-switch entries
-in controller/main.go:
-
-    s1: port 1 -> h1, port 2 -> s2, port 3 -> s3
-    s2: port 1 -> h2, port 2 -> s1
-    s3: port 1 -> h3, port 2 -> h4, port 3 -> s1
-
-Each switch gets its own BMv2 instance on an auto-allocated gRPC port
-(9559, 9560, 9561). The topology spawns one Go controller per switch
-in parallel.
-"""
+"""Run three P4Net switches and verify per-hop INT records."""
 
 from __future__ import annotations
 
 import argparse
 import importlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -27,15 +13,13 @@ import tempfile
 import time
 import uuid
 
-from mininet.cli import CLI
-from mininet.log import info, setLogLevel
-from mininet.net import Mininet
-from mininet.topo import Topo
+from p4net import Network
+from p4net.topo import Topology
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-from common.p4switch import P4RuntimeSwitch, reset_port_allocators  # noqa: E402
-from common.runtime import Controller, NetworkRuntime  # noqa: E402
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from common.p4net_runtime import P4NetRuntime, start_host_probe  # noqa: E402
+from common.runtime import Controller, info  # noqa: E402
 
 packets = importlib.import_module("06_int.packets")
 
@@ -48,51 +32,46 @@ HOSTS = [
 ]
 
 
-class INTTopo(Topo):
-    def build(self, **_opts) -> None:
-        # Add switches first — mininet will resolve port order when we
-        # call addLink below.
-        s1 = self.addSwitch("s1", cls=P4RuntimeSwitch, device_id=1)
-        s2 = self.addSwitch("s2", cls=P4RuntimeSwitch, device_id=2)
-        s3 = self.addSwitch("s3", cls=P4RuntimeSwitch, device_id=3)
-        # Hosts
-        for name, ip, mac in HOSTS:
-            self.addHost(name, ip=ip, mac=mac)
-        # Links — order matters for port numbering.
-        # s1: port 1 -> h1, port 2 -> s2, port 3 -> s3
-        self.addLink("h1", s1)
-        # s2: port 1 -> h2 needs h2-s2 before s1-s2
-        self.addLink("h2", s2)
-        # s3: port 1 -> h3, port 2 -> h4 before s1-s3
-        self.addLink("h3", s3)
-        self.addLink("h4", s3)
-        # Inter-switch:
-        self.addLink(s1, s2)  # s1 port 2, s2 port 2
-        self.addLink(s1, s3)  # s1 port 3, s3 port 3
+def build_topology() -> Topology:
+    topo = Topology()
+    s1 = topo.add_switch("s1", device_id=1, grpc_port=9559, thrift_port=9090)
+    s2 = topo.add_switch("s2", device_id=2, grpc_port=9560, thrift_port=9091)
+    s3 = topo.add_switch("s3", device_id=3, grpc_port=9561, thrift_port=9092)
+    for name, ip, mac in HOSTS:
+        topo.add_host(name, ip=ip, mac=mac)
+    topo.add_link("h1", s1, port_b=1)
+    topo.add_link("h2", s2, port_b=1)
+    topo.add_link("h3", s3, port_b=1)
+    topo.add_link("h4", s3, port_b=2)
+    topo.add_link(s1, s2, port_a=2, port_b=2)
+    topo.add_link(s1, s3, port_a=3, port_b=3)
+    return topo
 
 
 def start_controllers(
-    runtime: NetworkRuntime, ctrl_bin: str, p4info: str, config: str, switches
+    runtime: P4NetRuntime, ctrl_bin: str, p4info: str, config: str
 ) -> list[Controller]:
     """Spawn one controller per switch."""
     procs: list[Controller] = []
-    for sw_name, device_id, grpc_port in switches:
+    for name, switch in runtime.net.switches.items():
+        bmv2 = switch.bmv2
         info(
-            f"*** Launching controller for {sw_name} @ :{grpc_port} (switch-id={device_id})\n"
+            f"*** Launching controller for {name} @ {bmv2.grpc_address} "
+            f"(switch-id={bmv2.device_id})\n"
         )
         p = runtime.start_controller(
             [
                 ctrl_bin,
                 "-addr",
-                f"127.0.0.1:{grpc_port}",
+                bmv2.grpc_address,
                 "-p4info",
                 p4info,
                 "-config",
                 config,
                 "-switch-id",
-                str(device_id),
+                str(bmv2.device_id),
             ],
-            label=sw_name,
+            label=name,
         )
         procs.append(p)
     return procs
@@ -102,17 +81,17 @@ def wait_all_ready(procs: list[Controller], timeout: float = 20.0) -> bool:
     """Wait for all controllers within one shared deadline."""
     deadline = time.monotonic() + timeout
     return all(
-        proc.wait_ready(f"s{i + 1} ready", max(0, deadline - time.monotonic()))
-        for i, proc in enumerate(procs)
+        proc.wait_ready(f"{proc.label} ready", max(0, deadline - time.monotonic()))
+        for proc in procs
     )
 
 
-def populate_arp(net: Mininet) -> None:
+def populate_arp(net: Network) -> None:
     """Configure routes and static neighbours in each host namespace."""
     info("*** Configuring host routes and static ARP\n")
     for name, _ip, _mac in HOSTS:
-        host = net.get(name)
-        iface = host.defaultIntf().name
+        host = net.host(name)
+        iface = next(iter(host.interfaces))
         commands = [["ip", "route", "replace", "default", "dev", iface]]
         for other, other_ip, other_mac in HOSTS:
             if other == name:
@@ -133,8 +112,10 @@ def populate_arp(net: Mininet) -> None:
                 ]
             )
         for command in commands:
-            output, error, code = host.pexec(command)
-            if code:
+            result = host.exec(command, check=False, capture_output=True)
+            if result.returncode:
+                output = result.stdout.decode(errors="replace").strip()
+                error = result.stderr.decode(errors="replace").strip()
                 raise RuntimeError(f"cannot configure {name}: {output} {error}")
 
 
@@ -211,7 +192,7 @@ def check_delivery(probes: list[dict], received: dict[str, list[bytes]]) -> None
         print(f"{item['name']}: received={len(actual)}, expected={expected}")
 
 
-def run_test(net: Mininet, controllers: list[Controller]) -> int:
+def run_test(net: Network, controllers: list[Controller]) -> int:
     procs = []
     try:
         if any(ctrl.proc.poll() is not None for ctrl in controllers):
@@ -221,22 +202,20 @@ def run_test(net: Mininet, controllers: list[Controller]) -> int:
         with tempfile.TemporaryDirectory(prefix="p4-int-") as directory:
             receivers = {}
             for name, _, _ in HOSTS:
-                host = net.get(name)
+                host = net.host(name)
                 ready = Path(directory) / f"{name}-ready"
-                proc = host.popen(
+                proc = start_host_probe(
+                    host,
                     [
-                        "python3",
+                        sys.executable,
                         f"{HERE}/test_receive.py",
                         "--iface",
-                        host.defaultIntf().name,
+                        next(iter(host.interfaces)),
                         "--prefix",
                         prefix.hex(),
                         "--ready",
                         str(ready),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
                 )
                 procs.append(proc)
                 receivers[name] = (proc, ready)
@@ -254,19 +233,17 @@ def run_test(net: Mininet, controllers: list[Controller]) -> int:
                 sent = [item["frame"] for item in probes if item["sender"] == name]
                 manifest = Path(directory) / f"{name}.json"
                 manifest.write_text(json.dumps([frame.hex() for frame in sent]))
-                host = net.get(name)
-                proc = host.popen(
+                host = net.host(name)
+                proc = start_host_probe(
+                    host,
                     [
-                        "python3",
+                        sys.executable,
                         f"{HERE}/test_send.py",
                         "--iface",
-                        host.defaultIntf().name,
+                        next(iter(host.interfaces)),
                         "--frames",
                         str(manifest),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
                 )
                 procs.append(proc)
                 reply = read_probe(proc)
@@ -305,23 +282,15 @@ def main() -> None:
     parser.add_argument("--run-test", action="store_true")
     args = parser.parse_args()
 
-    setLogLevel("info")
-    reset_port_allocators()
-    with NetworkRuntime(INTTopo()) as runtime:
+    with P4NetRuntime(build_topology(), log_dir=HERE / "build" / "p4net") as runtime:
         net = runtime.net
         populate_arp(net)
 
-        # The P4RuntimeSwitch class auto-allocated ports 9559, 9560, 9561
-        # in creation order. Read them back.
-        s1 = net.get("s1")
-        s2 = net.get("s2")
-        s3 = net.get("s3")
         controllers = start_controllers(
             runtime,
             args.controller,
             args.p4info,
             args.config,
-            [("s1", 1, s1.grpc_port), ("s2", 2, s2.grpc_port), ("s3", 3, s3.grpc_port)],
         )
         if not wait_all_ready(controllers):
             print("!!! at least one controller failed to become ready")
@@ -329,7 +298,7 @@ def main() -> None:
 
         rc = run_test(net, controllers) if args.run_test else 0
         if not args.run_test:
-            CLI(net)
+            runtime.run_cli()
 
     sys.exit(rc)
 

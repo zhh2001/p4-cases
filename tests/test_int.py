@@ -257,11 +257,12 @@ class INTProcessTests(unittest.TestCase):
         child.poll.return_value = None
         controller.proc.poll.return_value = None
         net = Mock()
-        net.get.return_value.popen.side_effect = [
-            child,
-            OSError("capture launch failed"),
-        ]
-        with patch("sys.stdout", new=io.StringIO()):
+        net.host.return_value.interfaces = {"host-eth0": None}
+        with patch.object(
+            topology,
+            "start_host_probe",
+            side_effect=[child, OSError("capture launch failed")],
+        ), patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(topology.run_test(net, [controller]), 1)
         child.terminate.assert_called_once()
         child.wait.assert_called_once()
@@ -281,22 +282,129 @@ class INTProcessTests(unittest.TestCase):
         controller.proc.poll.return_value = 1
         with patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(topology.run_test(net, [controller]), 1)
-        net.get.assert_not_called()
+        net.host.assert_not_called()
 
     def test_host_routes_and_neighbours_are_checked(self):
         net = Mock()
-        net.get.return_value.pexec.return_value = ("", "denied", 1)
-        with self.assertRaises(RuntimeError):
-            topology.populate_arp(net)
-        net.get.return_value.defaultIntf.return_value.name = "host-eth0"
-        net.get.return_value.pexec.return_value = ("", "", 0)
-        net.get.return_value.pexec.reset_mock()
-        topology.populate_arp(net)
-        self.assertEqual(net.get.return_value.pexec.call_count, 16)
-        self.assertEqual(
-            net.get.return_value.pexec.call_args_list[0].args[0],
-            ["ip", "route", "replace", "default", "dev", "host-eth0"],
+        hosts = {
+            name: Mock(interfaces={f"{name}-eth0": None})
+            for name, _, _ in topology.HOSTS
+        }
+        net.host.side_effect = hosts.__getitem__
+        hosts["h1"].exec.return_value = subprocess.CompletedProcess(
+            [], 1, stdout=b"", stderr=b"denied"
         )
+        with self.assertRaisesRegex(RuntimeError, "cannot configure h1:.*denied"):
+            topology.populate_arp(net)
+        hosts["h2"].exec.assert_not_called()
+        for host in hosts.values():
+            host.exec.reset_mock()
+            host.exec.return_value = subprocess.CompletedProcess(
+                [], 0, stdout=b"", stderr=b""
+            )
+        topology.populate_arp(net)
+        for name, host in hosts.items():
+            iface = f"{name}-eth0"
+            commands = [["ip", "route", "replace", "default", "dev", iface]]
+            commands.extend(
+                [
+                    "ip",
+                    "neigh",
+                    "replace",
+                    ip.split("/")[0],
+                    "lladdr",
+                    mac,
+                    "nud",
+                    "permanent",
+                    "dev",
+                    iface,
+                ]
+                for peer, ip, mac in topology.HOSTS
+                if peer != name
+            )
+            self.assertEqual(
+                [entry.args[0] for entry in host.exec.call_args_list], commands
+            )
+            self.assertTrue(
+                all(
+                    entry.kwargs == {"check": False, "capture_output": True}
+                    for entry in host.exec.call_args_list
+                )
+            )
+
+    def test_p4net_topology_preserves_switch_ports_and_endpoints(self):
+        topo = topology.build_topology()
+        topo.validate()
+        self.assertEqual(
+            {name: (host.ip, host.mac) for name, host in topo.hosts.items()},
+            {name: (ip, mac) for name, ip, mac in topology.HOSTS},
+        )
+        self.assertEqual(
+            {
+                name: (switch.device_id, switch.grpc_port, switch.thrift_port)
+                for name, switch in topo.switches.items()
+            },
+            {"s1": (1, 9559, 9090), "s2": (2, 9560, 9091), "s3": (3, 9561, 9092)},
+        )
+        self.assertEqual(
+            {
+                (link.a.node, link.a.port, link.b.node, link.b.port)
+                for link in topo.links
+            },
+            {
+                ("h1", 0, "s1", 1),
+                ("h2", 0, "s2", 1),
+                ("h3", 0, "s3", 1),
+                ("h4", 0, "s3", 2),
+                ("s1", 2, "s2", 2),
+                ("s1", 3, "s3", 3),
+            },
+        )
+
+    def test_controllers_use_runtime_addresses_and_device_ids(self):
+        runtime = Mock()
+        addresses = {
+            "s1": "127.0.0.1:9559",
+            "s2": "127.0.0.1:9560",
+            "s3": "127.0.0.1:9561",
+        }
+        runtime.net.switches = {
+            name: Mock(bmv2=Mock(grpc_address=address, device_id=number))
+            for number, (name, address) in enumerate(addresses.items(), 1)
+        }
+        started = [Mock(label=name) for name in addresses]
+        runtime.start_controller.side_effect = started
+        self.assertEqual(
+            topology.start_controllers(runtime, "controller", "info", "config"), started
+        )
+        self.assertEqual(runtime.start_controller.call_count, 3)
+        for number, (name, address) in enumerate(addresses.items(), 1):
+            args, kwargs = runtime.start_controller.call_args_list[number - 1]
+            self.assertEqual(
+                args[0],
+                [
+                    "controller",
+                    "-addr",
+                    address,
+                    "-p4info",
+                    "info",
+                    "-config",
+                    "config",
+                    "-switch-id",
+                    str(number),
+                ],
+            )
+            self.assertEqual(kwargs, {"label": name})
+
+    def test_all_ready_uses_controller_labels_and_one_deadline(self):
+        first, second, third = [Mock(label=name) for name in ("s3", "s1", "s2")]
+        first.wait_ready.return_value = True
+        second.wait_ready.return_value = False
+        with patch.object(topology.time, "monotonic", side_effect=[100, 103, 107]):
+            self.assertFalse(topology.wait_all_ready([first, second, third]))
+        first.wait_ready.assert_called_once_with("s3 ready", 17)
+        second.wait_ready.assert_called_once_with("s1 ready", 13)
+        third.wait_ready.assert_not_called()
 
     def test_sender_rejects_invalid_manifests_and_partial_writes(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(

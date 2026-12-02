@@ -25,7 +25,7 @@ h1 ── s1 ── s3 ── h3
 | h3   | 10.0.3.3 | 00:00:0a:00:03:03 |
 | h4   | 10.0.3.4 | 00:00:0a:00:03:04 |
 
-拓扑为主机配置默认路由和静态邻居条目，让不同子网之间的普通 IPv4 流量也能往返。每台交换机使用独立的 BMv2 实例，gRPC 端口依次为 9559、9560、9561。
+P4Net 拓扑为主机配置默认路由和静态邻居条目，让不同子网之间的普通 IPv4 流量也能往返。每台交换机使用独立的 BMv2 实例和 Go 控制器。`s1`、`s2`、`s3` 的 gRPC 端口依次为 9559、9560、9561，Thrift 端口依次为 9090、9091、9092。
 
 ## 报文格式
 
@@ -64,18 +64,24 @@ h1 ── s1 ── s3 ── h3
 | `topology.py`        | 启动网络和控制器，配置主机并运行自动验证          |
 | `test_send.py`       | 发送测试清单，默认发送 h1 到 h2 的单个空 INT 报文 |
 | `test_receive.py`    | 捕获本轮报文，默认核对 h1 到 h2 的单包演示        |
-| `run.sh`             | 编译并启动自动测试或 Mininet CLI                  |
+| `run.sh`             | 编译并启动自动测试或 P4Net CLI                    |
 
 ## 运行
 
-在本目录执行：
+首次运行时按[快速开始](../README.md#快速开始)在仓库根目录安装 P4Net。进入案例目录后，可以执行自动测试或启动 P4Net 交互环境。
 
 ```bash
 sudo ./run.sh
 sudo ./run.sh cli
 ```
 
-在 CLI 中执行 `pingall` 可检查四台主机的连通性。单包演示可先执行 `h2 python3 test_receive.py --seconds 30 &`，看到 `receiver ready` 后执行 `h1 python3 test_send.py`。接收脚本会检查完整报文和预期的两跳记录。
+在 `p4net>` 中执行 `pingall` 可检查四台主机的连通性。要演示单包的 INT 记录，保持 CLI 运行，在另一个终端进入同一案例目录并启动接收脚本。
+
+```bash
+sudo ip netns exec h2 /usr/bin/python3 -u test_receive.py --seconds 30
+```
+
+看到 `receiver ready` 后，在 `p4net>` 中执行 `h1 cmd /usr/bin/python3 test_send.py`。接收脚本会核对完整报文，并按从最新到最早的顺序输出 `s2` 的出端口 1 和 `s1` 的出端口 2。
 
 控制器根据 `-switch-id` 选择配置。`ipv4_lpm` 的默认动作是丢弃，`int_table` 的默认动作是 `MyEgress.add_int_header`。修改默认动作使用 P4Runtime 的 `MODIFY`。
 
