@@ -1,4 +1,4 @@
-"""Exercise shell exit status, stdin and cleanup of the owned topology."""
+"""Exercise the case launch scripts without compiling P4 or creating a network."""
 
 import os
 from pathlib import Path
@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 
@@ -16,57 +17,22 @@ HELPERS = ROOT / "common/run_helpers.sh"
 
 class RunHelpersTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.directory = Path(self.temp.name)
-
-    def topology(self, code):
-        path = self.directory / "topology.py"
-        path.write_text(code)
-        return path
-
-    def command(self, topology):
-        return [
-            "bash",
-            "-c",
-            'source "$1"; trap_cleanup; start_topology "$2"',
-            "test",
-            str(HELPERS),
-            str(topology),
-        ]
-
-    def test_topology_exit_code_is_preserved(self):
-        for status in (0, 7):
-            with self.subTest(status=status):
-                result = subprocess.run(
-                    self.command(self.topology(f"raise SystemExit({status})\n")),
-                    capture_output=True,
-                    timeout=5,
-                )
-                self.assertEqual(result.returncode, status)
-
-    def test_cli_stdin_reaches_topology(self):
-        result = subprocess.run(
-            self.command(self.topology("print(input())\n")),
-            input="nodes\n",
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.strip(), "nodes")
-
-    def test_meter_and_counter_runs_use_fresh_matching_artifacts(self):
-        fixture = self.directory / "repo"
-        (fixture / "common").mkdir(parents=True)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.repo = self.directory / "repo"
+        (self.repo / "common").mkdir(parents=True)
         # The isolated fixture needs no real network or elevated privileges.
-        (fixture / "common/run_helpers.sh").write_text(
+        (self.repo / "common/run_helpers.sh").write_text(
             HELPERS.read_text() + "\nrequire_root() { :; }\n"
         )
+        python = self.repo / "venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
         commands = self.directory / "commands"
         commands.mkdir()
-        fake_compiler = commands / "p4c"
-        fake_compiler.write_text(
+        compiler = commands / "p4c"
+        compiler.write_text(
             f"#!{sys.executable}\n"
             "from pathlib import Path\nimport sys\n"
             "args = sys.argv[1:]\n"
@@ -76,10 +42,53 @@ class RunHelpersTests(unittest.TestCase):
             "info.write_text(source.read_text())\n"
             "config.write_text(source.read_text())\n"
         )
-        fixture_python = fixture / "venv/bin/python"
-        fixture_python.parent.mkdir(parents=True)
-        fixture_python.write_text(
-            f"#!{sys.executable}\n"
+        compiler.chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{commands}:{os.environ['PATH']}")
+        self.env.pop("BUILD_DIR", None)
+        self.env.pop("P4NET_PYTHON", None)
+
+    def write_case(self, code, name="07_meter", stem="indirect_meter"):
+        directory = self.repo / name
+        directory.mkdir(exist_ok=True)
+        (directory / "run.sh").write_text((ROOT / name / "run.sh").read_text())
+        (directory / f"{stem}.p4").write_text("pipeline")
+        (directory / "topology.py").write_text(code)
+        return directory
+
+    def command(self, directory, *options):
+        return [
+            "bash",
+            "-c",
+            'go() { : > "$3"; }; export -f go; exec bash "$@"',
+            "test",
+            str(directory / "run.sh"),
+            *options,
+        ]
+
+    def test_topology_exit_code_is_preserved(self):
+        for status in (0, 7):
+            with self.subTest(status=status):
+                case = self.write_case(f"raise SystemExit({status})\n")
+                result = subprocess.run(
+                    self.command(case), env=self.env, capture_output=True, timeout=5
+                )
+                self.assertEqual(result.returncode, status)
+
+    def test_cli_stdin_reaches_topology(self):
+        case = self.write_case("print(input())\n")
+        result = subprocess.run(
+            self.command(case, "cli"),
+            env=self.env,
+            input="nodes\n",
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), "nodes")
+
+    def test_meter_and_counter_runs_use_fresh_matching_artifacts(self):
+        code = (
             "from pathlib import Path\nimport sys\n"
             "args = sys.argv[1:]\n"
             "info = Path(args[args.index('--p4info') + 1])\n"
@@ -87,51 +96,32 @@ class RunHelpersTests(unittest.TestCase):
             "assert info.read_text() == config.read_text()\n"
             "print(config.name + ':' + config.read_text())\n"
         )
-        fake_compiler.chmod(0o755)
-        fixture_python.chmod(0o755)
-        environment = dict(os.environ, PATH=f"{commands}:{os.environ['PATH']}")
-        environment.pop("P4NET_PYTHON", None)
-        for case, stem, options in (
+        for name, stem, options in (
             ("07_meter", "indirect_meter", []),
             ("08_counter", "indirect_counter", []),
             ("08_counter", "direct_counter", ["test", "direct"]),
         ):
-            with self.subTest(case=case, stem=stem):
-                directory = fixture / case
-                (directory / "build").mkdir(parents=True, exist_ok=True)
-                script = directory / "run.sh"
-                script.write_text((ROOT / case / "run.sh").read_text())
-                (directory / "build/main.json").write_text("stale pipeline")
+            with self.subTest(case=name, stem=stem):
+                case = self.write_case(code, name, stem)
+                (case / "build").mkdir(exist_ok=True)
+                stale = case / "build/main.json"
+                stale.write_text("stale pipeline")
                 for content in ("first pipeline", "second pipeline"):
-                    (directory / f"{stem}.p4").write_text(content)
+                    (case / f"{stem}.p4").write_text(content)
                     result = subprocess.run(
-                        [
-                            "bash",
-                            "-c",
-                            'go() { : > "$3"; }; export -f go; exec bash "$@"',
-                            "test",
-                            str(script),
-                            *options,
-                        ],
-                        env=environment,
+                        self.command(case, *options),
+                        env=self.env,
                         text=True,
                         capture_output=True,
                         timeout=5,
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout.strip(), f"{stem}.json:{content}")
-                    self.assertEqual(
-                        (directory / "build/main.json").read_text(), "stale pipeline"
-                    )
+                    self.assertEqual(stale.read_text(), "stale pipeline")
 
     def test_shutdown_signals_stop_only_owned_topology(self):
         sentinel = subprocess.Popen(
-            [
-                "python3",
-                "-c",
-                "import time; time.sleep(60)",
-                "simple_switch_grpc",
-            ]
+            [sys.executable, "-c", "import time; time.sleep(60)", "simple_switch_grpc"]
         )
         self.addCleanup(sentinel.wait)
         self.addCleanup(sentinel.terminate)
@@ -139,41 +129,65 @@ class RunHelpersTests(unittest.TestCase):
             with self.subTest(signum=signum):
                 ready = self.directory / f"ready-{signum}"
                 cleaned = self.directory / f"cleaned-{signum}"
-                topology = self.topology(
-                    "import os, signal, time\n"
-                    "from pathlib import Path\n"
-                    "def stop(signum, frame):\n"
-                    f" Path({str(cleaned)!r}).write_text('stopped')\n"
-                    " raise SystemExit(128 + signum)\n"
-                    "signal.signal(signal.SIGTERM, stop)\n"
-                    "signal.signal(signal.SIGINT, stop)\n"
-                    f"Path({str(ready)!r}).write_text(str(os.getpid()))\n"
-                    "time.sleep(60)\n"
+                code = textwrap.dedent(
+                    f"""\
+                    import os, signal, sys, time
+                    from pathlib import Path
+
+                    sys.path.insert(0, {str(ROOT)!r})
+                    from common.runtime import NetworkLifecycle
+
+                    class Network:
+                        def start(self):
+                            pass
+
+                        def stop(self):
+                            Path({str(cleaned)!r}).write_text('stopped')
+
+                    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+                    with NetworkLifecycle(Network()) as runtime:
+                        controller = runtime.start_controller([
+                            sys.executable, '-c', 'import time; time.sleep(60)',
+                        ])
+                        Path({str(ready)!r}).write_text(
+                            str(os.getpid()) + ' ' + str(controller.proc.pid)
+                        )
+                        time.sleep(60)
+                    """
                 )
-                shell = subprocess.Popen(
-                    self.command(topology),
+                case = self.write_case(code)
+                process = subprocess.Popen(
+                    self.command(case),
+                    env=self.env,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
+                controller_pid = None
                 try:
                     deadline = time.monotonic() + 5
-                    while not ready.exists() and time.monotonic() < deadline:
+                    while time.monotonic() < deadline and (
+                        not ready.exists() or not ready.stat().st_size
+                    ):
                         time.sleep(0.02)
-                    self.assertTrue(ready.exists())
-                    child_pid = int(ready.read_text())
-                    shell.send_signal(signum)
-                    self.assertEqual(shell.wait(timeout=5), 128 + signum)
+                    self.assertTrue(ready.exists() and ready.stat().st_size)
+                    topology_pid, controller_pid = map(int, ready.read_text().split())
+                    self.assertEqual(topology_pid, process.pid)
+                    process.send_signal(signum)
+                    self.assertEqual(process.wait(timeout=5), 128 + signum)
                     self.assertTrue(cleaned.exists())
                     with self.assertRaises(ProcessLookupError):
-                        os.kill(child_pid, 0)
+                        os.kill(controller_pid, 0)
                     self.assertIsNone(sentinel.poll())
                 finally:
-                    try:
-                        os.killpg(shell.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    shell.wait()
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+                    if controller_pid is not None:
+                        try:
+                            os.killpg(controller_pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
 
 
 if __name__ == "__main__":

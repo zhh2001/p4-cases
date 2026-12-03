@@ -2,9 +2,11 @@
 
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -13,7 +15,7 @@ from unittest.mock import Mock, patch
 from p4net.network import NetworkError
 
 from common.p4net_runtime import P4NetRuntime
-from common.runtime import Controller, NetworkRuntime, stop_process
+from common.runtime import Controller, NetworkLifecycle, stop_process
 
 
 class ControllerTests(unittest.TestCase):
@@ -121,7 +123,7 @@ class ControllerTests(unittest.TestCase):
                 self.assertIsNotNone(children[0].returncode)
 
 
-class NetworkRuntimeTests(unittest.TestCase):
+class NetworkLifecycleTests(unittest.TestCase):
     def setUp(self):
         previous = signal.signal(signal.SIGHUP, signal.SIG_DFL)
         self.addCleanup(signal.signal, signal.SIGHUP, previous)
@@ -129,32 +131,25 @@ class NetworkRuntimeTests(unittest.TestCase):
             signum: signal.getsignal(signum)
             for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
         }
-        net_patch = patch("mininet.net.Mininet")
-        self.network = net_patch.start().return_value
-        self.addCleanup(net_patch.stop)
+        self.network = Mock(spec_set=["start", "stop"])
         self.addCleanup(self.assert_handlers_restored)
 
     def assert_handlers_restored(self):
         for signum, handler in self.handlers.items():
             self.assertEqual(signal.getsignal(signum), handler)
 
-    def test_build_and_start_errors_stop_network(self):
-        for method in ("build", "start"):
-            with self.subTest(method=method):
-                self.network.reset_mock()
-                getattr(self.network, method).side_effect = RuntimeError(method)
-                with self.assertRaisesRegex(RuntimeError, method):
-                    with NetworkRuntime(object()):
-                        self.fail("startup should fail")
-                self.network.stop.assert_called_once()
-                getattr(self.network, method).side_effect = None
-                self.assert_handlers_restored()
+    def test_start_error_stops_network(self):
+        self.network.start.side_effect = RuntimeError("start")
+        with self.assertRaisesRegex(RuntimeError, "start"):
+            with NetworkLifecycle(self.network):
+                self.fail("startup should fail")
+        self.network.stop.assert_called_once()
 
     def test_later_controller_launch_error_stops_previous_controller(self):
         first = Mock(label="first")
         with patch("common.runtime.Controller", side_effect=[first, OSError("launch")]):
             with self.assertRaisesRegex(OSError, "launch"):
-                with NetworkRuntime(object()) as runtime:
+                with NetworkLifecycle(self.network) as runtime:
                     runtime.start_controller(["first"])
                     runtime.start_controller(["second"])
         first.close.assert_called_once()
@@ -166,7 +161,7 @@ class NetworkRuntimeTests(unittest.TestCase):
         with patch("common.runtime.Controller", side_effect=[first, second]):
             with patch("common.runtime.warn"):
                 with self.assertRaisesRegex(ValueError, "test"):
-                    with NetworkRuntime(object()) as runtime:
+                    with NetworkLifecycle(self.network) as runtime:
                         runtime.start_controller(["first"])
                         runtime.start_controller(["second"])
                         raise ValueError("test")
@@ -181,7 +176,7 @@ class NetworkRuntimeTests(unittest.TestCase):
                 with patch(
                     "common.runtime.Controller"
                 ) as controller, self.assertRaises(SystemExit) as caught:
-                    with NetworkRuntime(object()) as runtime:
+                    with NetworkLifecycle(self.network) as runtime:
                         runtime.start_controller(["controller"])
                         self.assertTrue(callable(signal.getsignal(signum)))
                         os.kill(os.getpid(), signum)
@@ -198,7 +193,7 @@ class NetworkRuntimeTests(unittest.TestCase):
             with self.subTest(handler=handler):
                 previous = signal.signal(signal.SIGHUP, handler)
                 try:
-                    with NetworkRuntime(object()):
+                    with NetworkLifecycle(self.network):
                         self.assertEqual(signal.getsignal(signal.SIGHUP), handler)
                     self.assertEqual(signal.getsignal(signal.SIGHUP), handler)
                 finally:
@@ -207,7 +202,7 @@ class NetworkRuntimeTests(unittest.TestCase):
     def test_stop_error_still_restores_signal_handlers(self):
         self.network.stop.side_effect = RuntimeError("stop")
         with self.assertRaisesRegex(RuntimeError, "stop"):
-            with NetworkRuntime(object()):
+            with NetworkLifecycle(self.network):
                 pass
 
 
@@ -249,6 +244,39 @@ class P4NetRuntimeTests(unittest.TestCase):
             with P4NetRuntime(object(), log_dir=Path("build")):
                 pass
         self.assertEqual(network.return_value.stop.call_count, 2)
+
+    def test_switch_path_override_applies_only_during_startup(self):
+        original_path = os.environ.get("PATH")
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "custom-switch"
+            binary.touch()
+            binary.chmod(0o755)
+            with patch.dict(os.environ, {"P4_SWITCH_PATH": str(binary)}), patch(
+                "common.p4net_runtime.Network"
+            ) as network:
+
+                def check_binary():
+                    chosen = shutil.which("simple_switch_grpc")
+                    self.assertIsNotNone(chosen)
+                    self.assertEqual(Path(chosen).resolve(), binary.resolve())
+
+                network.return_value.start.side_effect = check_binary
+                with P4NetRuntime(object(), log_dir=Path("build")):
+                    self.assertEqual(os.environ.get("PATH"), original_path)
+        network.return_value.start.assert_called_once()
+
+    def test_bad_switch_path_fails_before_network_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "non-executable"
+            binary.touch(mode=0o600)
+            for path in (binary, binary.with_name("missing")):
+                with self.subTest(path=path), patch.dict(
+                    os.environ, {"P4_SWITCH_PATH": str(path)}
+                ), patch("common.p4net_runtime.Network") as network:
+                    with self.assertRaisesRegex(RuntimeError, "P4_SWITCH_PATH"):
+                        with P4NetRuntime(object(), log_dir=Path("build")):
+                            self.fail("startup should fail")
+                    network.return_value.start.assert_not_called()
 
 
 if __name__ == "__main__":

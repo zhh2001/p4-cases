@@ -2,7 +2,7 @@ name: ci
 
 # Compile all P4 sources and Go controllers, including P4 examples
 # without a complete runtime entry point. Run unit tests and shell lint.
-# Live Mininet / BMv2 tests use root and network namespaces. This workflow
+# Live P4Net / BMv2 tests use root and network namespaces. This workflow
 # does not run them. Validate each supported mode locally with run.sh.
 #
 # What CI catches:
@@ -108,11 +108,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: install topology dependencies
+      - name: install Python dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y mininet python3-venv
-          /usr/bin/python3 -m venv --system-site-packages venv
+          sudo apt-get install -y python3-venv
+          /usr/bin/python3 -m venv venv
           venv/bin/python -m pip install -r requirements.txt
       - name: check Python syntax
         run: venv/bin/python -m compileall -q common tests ./*/*.py

@@ -89,8 +89,5 @@ build/
 go.work
 go.work.sum
 
-# Mininet leftovers
-*.log.stderr
-
 # topology runtime files
 topology.json

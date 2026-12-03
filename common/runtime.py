@@ -224,14 +224,3 @@ class NetworkLifecycle(Generic[NetworkType]):
 
     def __exit__(self, _exc_type, _exc_value, _traceback) -> None:
         self.close()
-
-
-class NetworkRuntime(NetworkLifecycle):
-    def __init__(self, topo) -> None:
-        from mininet.net import Mininet
-
-        super().__init__(Mininet(topo=topo, controller=None, build=False))
-
-    def _start_network(self) -> None:
-        self.net.build()
-        super()._start_network()

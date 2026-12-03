@@ -43,10 +43,10 @@ sudo env P4_SWITCH_PATH=/your/path/simple_switch_grpc ./run.sh
 
 ## 回归测试
 
-安装 Mininet 后，可在仓库根目录创建访问系统 Mininet 的虚拟环境。以下检查以普通用户身份运行。
+在仓库根目录以普通用户身份运行以下检查。
 
 ```bash
-/usr/bin/python3 -m venv --system-site-packages venv
+/usr/bin/python3 -m venv venv
 venv/bin/python -m pip install -r requirements.txt
 venv/bin/python -m compileall -q common tests ./*/*.py
 venv/bin/python -m unittest discover -s tests -v

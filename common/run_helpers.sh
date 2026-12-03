@@ -14,7 +14,6 @@ fi
 
 CASE_DIR="${CASE_DIR:-$(pwd)}"
 BUILD_DIR="${BUILD_DIR:-${CASE_DIR}/build}"
-TOPOLOGY_PID=""
 
 log() { printf '\033[1;34m[%s]\033[0m %s\n' "$(basename "${CASE_DIR}")" "$*" >&2; }
 die() { printf '\033[1;31m[ERROR]\033[0m %s\n' "$*" >&2; exit 1; }
@@ -44,34 +43,4 @@ compile_p4() {
         --p4runtime-files "${BUILD_DIR}/${base}.p4info.txt" \
         -o "${BUILD_DIR}" \
         "${src}"
-}
-
-# start_topology <topology.py> [extra args...]
-# Wait for this topology and preserve its exit status.
-start_topology() {
-    local topo="$1"
-    shift
-    log "Launching mininet topology: ${topo}"
-    python3 "${topo}" "$@" <&0 &
-    TOPOLOGY_PID=$!
-    local status=0
-    wait "${TOPOLOGY_PID}" || status=$?
-    TOPOLOGY_PID=""
-    return "${status}"
-}
-
-# Stop only the topology started by this script. Python owns network cleanup.
-kill_topology() {
-    if [[ -n "${TOPOLOGY_PID}" ]]; then
-        kill -TERM "${TOPOLOGY_PID}" 2>/dev/null || true
-        wait "${TOPOLOGY_PID}" 2>/dev/null || true
-        TOPOLOGY_PID=""
-    fi
-}
-
-trap_cleanup() {
-    trap kill_topology EXIT
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
 }

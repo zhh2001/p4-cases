@@ -27,7 +27,7 @@ body:
     id: output
     attributes:
       label: Output
-      description: Tail of `sudo ./run.sh` output, from "*** Starting BMv2 ..." to the FAILURE line.
+      description: Include the `sudo ./run.sh` output and the relevant BMv2 log from `build/p4net/`.
       render: text
     validations:
       required: true
@@ -35,6 +35,6 @@ body:
     id: versions
     attributes:
       label: Versions
-      description: "e.g. Ubuntu 24.04, mininet 2.3.0, BMv2 commit, Go 1.25.5"
+      description: "e.g. Ubuntu 24.04, P4Net 1.13.0, BMv2 commit, Go 1.25.5"
     validations:
       required: true

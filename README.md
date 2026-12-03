@@ -72,10 +72,9 @@ p4-cases/
 ├── go.mod                       # 所有控制器共用的 Go 模块
 ├── requirements.txt             # P4Net 依赖
 ├── common/
-│   ├── p4net_runtime.py          # P4Net 拓扑和主机探针
-│   ├── p4switch.py               # Mininet 的 BMv2 交换机
-│   ├── runtime.py                # 控制器输出、超时与网络清理
-│   └── run_helpers.sh            # 编译和启动的公共 Shell 函数
+│   ├── p4net_runtime.py         # P4Net 拓扑和主机探针
+│   ├── runtime.py               # 控制器输出、超时与网络清理
+│   └── run_helpers.sh           # 编译和启动的公共 Shell 函数
 ├── tests/                       # 运行生命周期和报文校验的回归测试
 ├── 01_packet_reflector/
 │   ├── main.p4
@@ -94,10 +93,10 @@ p4-cases/
 
 ## 自动验证
 
-全仓 Python 回归中的兼容测试需要 Ubuntu 的 `mininet` 软件包。安装后，在仓库根目录以普通用户身份运行以下命令。
+在仓库根目录以普通用户身份运行以下检查。
 
 ```bash
-/usr/bin/python3 -m venv --system-site-packages venv
+/usr/bin/python3 -m venv venv
 venv/bin/python -m pip install -r requirements.txt
 venv/bin/python -m compileall -q common tests ./*/*.py
 venv/bin/python -m unittest discover -s tests -v
@@ -135,7 +134,7 @@ shellcheck -x common/run_helpers.sh */run.sh
 | --------- | ------------ | ---------------------------------------------------------------- |
 | P4 编译   | Ubuntu 22.04 | 安装 p4lang OBS 二进制包，编译全部 17 份 P4 源码并上传产物       |
 | Go 控制器 | Ubuntu 24.04 | 检查依赖整理后的差异，运行 `go vet` 和 `go test`，构建全部控制器 |
-| Python    | Ubuntu 24.04 | 安装 Mininet 和 P4Net，检查语法并运行 `tests/` 中的单元测试      |
+| Python    | Ubuntu 24.04 | 在独立虚拟环境中安装 P4Net，检查语法并运行单元测试             |
 | Shell     | Ubuntu 24.04 | 检查公共脚本和全部案例的 `run.sh`                                |
 
 CI 当前只编译 P4 源码并执行无需启动真实拓扑的检查。P4 编译任务输出实际编译器版本，本地编译通过后仍需检查 CI 使用的工具链是否通过。
@@ -164,6 +163,6 @@ P4 使用 4 空格缩进，Go 使用 `gofmt`，Python 使用 `black`。PR 说明
 - [BMv2](https://github.com/p4lang/behavioral-model)：软件交换机。
 - [P4C](https://github.com/p4lang/p4c)：P4 编译器。
 - [P4Runtime](https://github.com/p4lang/p4runtime)：控制面协议。
-- [Mininet](http://mininet.org)：网络拓扑模拟器。
+- [P4Net](https://github.com/zhh2001/p4net)：运行网络拓扑和交互环境。
 
 本仓库采用 [Apache-2.0](LICENSE) 许可。
