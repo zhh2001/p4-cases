@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate IPv6 LPM routing, complete frames and explicit drop cases."""
+"""Validate IPv6 LPM routing, complete frames and drops on P4Net."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import argparse
 from collections import Counter
 import importlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,79 +14,36 @@ import tempfile
 import time
 import uuid
 
-from mininet.cli import CLI
-from mininet.log import info, setLogLevel
-from mininet.net import Mininet
-from mininet.topo import Topo
+from p4net import Network
+from p4net.topo import Topology
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-from common.p4switch import P4RuntimeSwitch, reset_port_allocators  # noqa: E402
-from common.runtime import Controller, NetworkRuntime  # noqa: E402
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from common.p4net_runtime import P4NetRuntime, start_host_probe  # noqa: E402
+from common.runtime import Controller, info  # noqa: E402
 
 packets = importlib.import_module("14_ipv6_lpm.packets")
 
 
-class IPv6Topo(Topo):
-    def build(self, **_opts) -> None:
-        sw = self.addSwitch("s1", cls=P4RuntimeSwitch, device_id=1)
-        for number in packets.HOST_MACS:
-            host = self.addHost(
-                f"h{number}", ip=None, mac=packets.HOST_MACS[number].hex(":")
-            )
-            self.addLink(host, sw)
-
-
-def checked_command(node, command: list[str]) -> None:
-    output, error, code = node.pexec(command)
-    if code:
-        raise RuntimeError(
-            f"interface command failed: {output.strip()} {error.strip()}"
-        )
-
-
-def configure_ipv6(net: Mininet) -> None:
-    """Configure addresses for interactive use without waiting for DAD."""
-    for number, address in packets.HOST_ADDRESSES.items():
-        host = net.get(f"h{number}")
-        iface = host.defaultIntf().name
-        checked_command(
-            host,
-            [
-                "sysctl",
-                "-q",
-                "-w",
-                f"net.ipv6.conf.{iface}.disable_ipv6=0",
-                f"net.ipv6.conf.{iface}.dad_transmits=0",
-                f"net.ipv6.conf.{iface}.accept_dad=0",
-            ],
-        )
-        checked_command(
-            host, ["ip", "-6", "addr", "replace", f"{address}/64", "dev", iface]
-        )
-
-
-def configure_test_interfaces(net: Mininet) -> None:
-    # Raw Ethernet probes do not need kernel IPv6 responses or neighbour discovery.
-    for name in ("h1", "h2", "h3", "s1"):
-        node = net.get(name)
-        settings = [
-            f"net.ipv6.conf.{intf.name}.disable_ipv6=1"
-            for intf in node.intfList()
-            if intf.name != "lo"
-        ]
-        checked_command(node, ["sysctl", "-q", "-w", *settings])
+def build_topology(*, interactive: bool = False) -> Topology:
+    topo = Topology()
+    switch = topo.add_switch("s1", device_id=1, grpc_port=9559, thrift_port=9090)
+    for number, mac in packets.HOST_MACS.items():
+        ip6 = f"{packets.HOST_ADDRESSES[number]}/64" if interactive else None
+        host = topo.add_host(f"h{number}", mac=mac.hex(":"), ip6=ip6)
+        topo.add_link(host, switch, port_b=number)
+    return topo
 
 
 def run_controller(
-    runtime: NetworkRuntime, controller_bin: str, p4info: str, config: str
+    runtime: P4NetRuntime, controller_bin: str, p4info: str, config: str
 ) -> Controller:
     info("*** Launching Go controller\n")
     return runtime.start_controller(
         [
             controller_bin,
             "-addr",
-            "127.0.0.1:9559",
+            runtime.net.switch("s1").bmv2.grpc_address,
             "-p4info",
             p4info,
             "-config",
@@ -158,7 +114,7 @@ def stop_probe(proc: subprocess.Popen) -> None:
 
 
 def run_probes(
-    net: Mininet, ctrl: Controller, prefix: bytes, probes: list[dict]
+    net: Network, ctrl: Controller, prefix: bytes, probes: list[dict]
 ) -> None:
     if ctrl.proc.poll() is not None:
         raise RuntimeError("controller exited before the IPv6 routing test")
@@ -167,23 +123,21 @@ def run_probes(
         with tempfile.TemporaryDirectory(prefix="p4-ipv6-") as directory:
             receivers = {}
             for name in ("h1", "h2", "h3"):
-                host = net.get(name)
+                host = net.host(name)
                 ready = Path(directory) / f"{name}-ready"
-                proc = host.popen(
+                proc = start_host_probe(
+                    host,
                     [
-                        "python3",
+                        sys.executable,
                         f"{HERE}/probe.py",
                         "receive",
                         "--iface",
-                        host.defaultIntf().name,
+                        next(iter(host.interfaces)),
                         "--prefix",
                         prefix.hex(),
                         "--ready",
                         str(ready),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
                 )
                 procs.append(proc)
                 receivers[name] = (proc, ready)
@@ -204,20 +158,18 @@ def run_probes(
                     continue
                 manifest = Path(directory) / f"{name}.json"
                 manifest.write_text(json.dumps([frame.hex() for frame in frames]))
-                host = net.get(name)
-                proc = host.popen(
+                host = net.host(name)
+                proc = start_host_probe(
+                    host,
                     [
-                        "python3",
+                        sys.executable,
                         f"{HERE}/probe.py",
                         "send",
                         "--iface",
-                        host.defaultIntf().name,
+                        next(iter(host.interfaces)),
                         "--frames",
                         str(manifest),
                     ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
                 )
                 procs.append(proc)
                 senders.append((proc, len(frames)))
@@ -237,11 +189,10 @@ def run_probes(
             stop_probe(proc)
 
 
-def run_test(net: Mininet, ctrl: Controller) -> int:
+def run_test(net: Network, ctrl: Controller) -> int:
     try:
         if ctrl.proc.poll() is not None:
             raise RuntimeError("controller exited before the IPv6 routing test")
-        configure_test_interfaces(net)
         prefix = b"\x02" + uuid.uuid4().bytes[:3]
         probes = packets.make_probes(prefix)
         run_probes(net, ctrl, prefix, probes)
@@ -270,20 +221,17 @@ def main() -> None:
     parser.add_argument("--run-test", action="store_true")
     args = parser.parse_args()
 
-    setLogLevel("info")
-    reset_port_allocators()
-    with NetworkRuntime(IPv6Topo()) as runtime:
-        net = runtime.net
+    topology = build_topology(interactive=not args.run_test)
+    with P4NetRuntime(topology, log_dir=HERE / "build" / "p4net") as runtime:
         ctrl = run_controller(runtime, args.controller, args.p4info, args.config)
         if not wait_ready(ctrl):
             print("!!! controller did not reach ready state")
             sys.exit(2)
         rc = 0
         if args.run_test:
-            rc = run_test(net, ctrl)
+            rc = run_test(runtime.net, ctrl)
         else:
-            configure_ipv6(net)
-            CLI(net)
+            runtime.run_cli()
     sys.exit(rc)
 
 

@@ -1,6 +1,6 @@
 # 公共运行逻辑
 
-各案例通过 `run_helpers.sh` 编译 P4、启动拓扑并保留测试退出码。脚本只管理本次启动的拓扑进程，不调用全局 `pkill` 或 `mn -c`。
+各案例通过 `run_helpers.sh` 编译 P4，再启动拓扑并保留测试退出码。运行器负责清理本次启动的进程和链路。
 
 `compile_p4` 按源码文件名生成 JSON 和 P4Info。例如 `indirect_meter.p4` 生成 `build/indirect_meter.json` 和 `build/indirect_meter.p4info.txt`。拓扑读取这两个文件，每次运行都会重新编译。
 
@@ -8,17 +8,21 @@
 
 ## 拓扑和控制器
 
-Case 01~13 使用 `P4NetRuntime(topo, log_dir=...)` 启动 P4Net，并由现有 Go 控制器通过 P4Runtime 安装流水线。`runtime.net` 提供 P4Net 的主机和交换机接口，`start_host_probe` 在主机命名空间内运行探针，`runtime.run_cli()` 打开交互环境。Case 14 使用 `NetworkRuntime(topo)` 管理 Mininet。两种运行方式使用相同的控制器启动和就绪检查接口。
+各案例使用 `P4NetRuntime(topo, log_dir=...)` 启动 P4Net，并由 Go 控制器通过 P4Runtime 安装流水线。`runtime.net` 提供 P4Net 的主机和交换机接口，`start_host_probe` 在主机命名空间内运行探针，`runtime.run_cli()` 打开交互环境。
 
 ```python
-from common.runtime import NetworkRuntime
+from pathlib import Path
+from common.p4net_runtime import P4NetRuntime
 
-with NetworkRuntime(MyTopo()) as runtime:
-    net = runtime.net
-    controller = runtime.start_controller(["/path/to/controller", "-addr", "127.0.0.1:9559"])
+with P4NetRuntime(build_topology(), log_dir=Path("build/p4net")) as runtime:
+    address = runtime.net.switch("s1").bmv2.grpc_address
+    controller = runtime.start_controller([
+        "bin/controller", "-addr", address,
+        "-p4info", "build/main.p4info.txt", "-config", "build/main.json",
+    ])
     if not controller.wait_ready("ready", timeout=15):
         raise RuntimeError("controller did not become ready")
-    # 在此执行测试或启动 Mininet CLI。
+    runtime.run_cli()
 ```
 
 控制器输出由后台线程持续读取并显示。`wait_ready` 和 `lines_for` 使用单调时钟限制等待时间，静默控制器不会阻塞超时判断。尚未消费的输出最多缓存 4096 行，超出后继续显示日志，但读取接口会报错，避免漏读内容后仍把测试判为成功。
@@ -29,15 +33,13 @@ with NetworkRuntime(MyTopo()) as runtime:
 
 ## 交换机路径
 
-P4Net 从 `PATH` 查找 `simple_switch_grpc`，Mininet 适配器默认使用 `/usr/local/bin/simple_switch_grpc`。在案例目录运行时，两者都接受 `P4_SWITCH_PATH` 指定的路径。
+P4Net 从 `PATH` 查找 `simple_switch_grpc`。在案例目录运行时，可用 `P4_SWITCH_PATH` 指定可执行文件。
 
 ```bash
 sudo env P4_SWITCH_PATH=/your/path/simple_switch_grpc ./run.sh
 ```
 
-`P4RuntimeSwitch(..., sw_path="/your/path/simple_switch_grpc")` 的显式参数优先于环境变量。启动前检查 gRPC 和 Thrift 端口占用，已有监听服务时会报错。
-
-默认 gRPC 端口从 9559 开始，Thrift 端口从 9090 开始，同一拓扑内逐台递增。P4Net 拓扑的日志位于 `build/p4net/s1.log`，Mininet 拓扑的日志位于 `/tmp/s1.log` 和 `/tmp/s1.log.stderr`，其他交换机按名称生成对应文件。不同案例应顺序运行。
+默认 gRPC 端口从 9559 开始，Thrift 端口从 9090 开始，同一拓扑内逐台递增。P4Net 启动时检查端口占用。交换机日志位于 `build/p4net/s1.log`，其他交换机按名称生成日志。不同案例应顺序运行。
 
 ## 回归测试
 

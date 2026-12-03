@@ -239,8 +239,10 @@ class IPv6ProcessTests(unittest.TestCase):
         net, ctrl, child = Mock(), Mock(), Mock()
         ctrl.proc.poll.return_value = None
         child.poll.return_value = None
-        net.get.return_value.popen.side_effect = [child, OSError("launch failed")]
-        with self.assertRaises(OSError):
+        net.host.return_value.interfaces = {"eth0": None}
+        with patch.object(
+            topology, "start_host_probe", side_effect=[child, OSError("launch failed")]
+        ), self.assertRaisesRegex(OSError, "launch failed"):
             topology.run_probes(net, ctrl, PREFIX, [])
         child.terminate.assert_called_once()
         child.wait.assert_called_once()
@@ -261,10 +263,12 @@ class IPv6ProcessTests(unittest.TestCase):
         children = [Mock() for _ in range(3)]
         for child in children:
             child.poll.return_value = 1
-        net.get.return_value.popen.side_effect = children
-        with self.assertRaisesRegex(RuntimeError, "did not become ready"):
+        net.host.return_value.interfaces = {"eth0": None}
+        with patch.object(
+            topology, "start_host_probe", side_effect=children
+        ) as start, self.assertRaisesRegex(RuntimeError, "did not become ready"):
             topology.run_probes(net, ctrl, PREFIX, [])
-        self.assertEqual(net.get.return_value.popen.call_count, 3)
+        self.assertEqual(start.call_count, 3)
         for child in children:
             child.stdout.close.assert_called_once()
 
@@ -277,11 +281,17 @@ class IPv6ProcessTests(unittest.TestCase):
         for sent in (1, 0, True):
             net, ctrl = Mock(), Mock()
             ctrl.proc.poll.return_value = None
-            hosts = {name: Mock() for name in ("h1", "h2", "h3")}
-            net.get.side_effect = hosts.__getitem__
+            hosts = {
+                name: Mock(interfaces={f"{name}-eth0": None})
+                for name in ("h1", "h2", "h3")
+            }
+            net.host.side_effect = hosts.__getitem__
             events, children = [], []
 
-            def launch(name, command, **kwargs):
+            def launch(host, command):
+                iface = command[command.index("--iface") + 1]
+                name = iface.removesuffix("-eth0")
+                self.assertIs(host, hosts[name])
                 mode = command[2]
                 events.append(mode)
                 child = Mock(returncode=0)
@@ -295,70 +305,66 @@ class IPv6ProcessTests(unittest.TestCase):
                     ]
                     reply = {"frames": frames}
                 else:
+                    manifest = Path(command[command.index("--frames") + 1])
+                    self.assertEqual(manifest.name, f"{name}.json")
                     reply = {"sent": sent}
                 child.communicate.return_value = (json.dumps(reply), "")
                 children.append(child)
                 return child
 
-            for name, host in hosts.items():
-                host.defaultIntf.return_value.name = f"{name}-eth0"
-                host.popen.side_effect = lambda command, name=name, **kwargs: launch(
-                    name, command, **kwargs
-                )
-            if type(sent) is int and sent == 1:
-                topology.run_probes(net, ctrl, PREFIX, items)
-            else:
-                with self.assertRaisesRegex(RuntimeError, "did not confirm"):
+            with patch.object(topology, "start_host_probe", side_effect=launch):
+                if type(sent) is int and sent == 1:
                     topology.run_probes(net, ctrl, PREFIX, items)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "did not confirm"):
+                        topology.run_probes(net, ctrl, PREFIX, items)
             self.assertEqual(events, ["receive"] * 3 + ["send"] * 3)
             for child in children:
                 child.stdout.close.assert_called_once()
 
-    def test_controller_exit_configuration_failure_and_timeout_fail_the_test(self):
+    def test_controller_exit_and_probe_timeout_fail_the_test(self):
         net, ctrl = Mock(), Mock()
         ctrl.proc.poll.return_value = 1
         with patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(topology.run_test(net, ctrl), 1)
-        net.get.assert_not_called()
+        net.host.assert_not_called()
         ctrl.proc.poll.return_value = None
-        with patch.object(topology, "configure_test_interfaces"), patch.object(
+        with patch.object(
             topology, "run_probes", side_effect=subprocess.TimeoutExpired("probe", 4)
         ), patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(topology.run_test(net, ctrl), 1)
 
-    def test_interface_configuration_is_checked_and_local_to_case_interfaces(self):
-        net = Mock()
-        nodes = {name: Mock() for name in ("h1", "h2", "h3", "s1")}
-        net.get.side_effect = nodes.__getitem__
-        for name, node in nodes.items():
-            interfaces = [Mock(), Mock()]
-            interfaces[0].name, interfaces[1].name = "lo", f"{name}-eth0"
-            node.intfList.return_value = interfaces
-            node.defaultIntf.return_value.name = f"{name}-eth0"
-            node.pexec.return_value = ("", "", 0)
-        topology.configure_test_interfaces(net)
-        for name, node in nodes.items():
-            node.pexec.assert_called_once_with(
-                ["sysctl", "-q", "-w", f"net.ipv6.conf.{name}-eth0.disable_ipv6=1"]
-            )
-        topology.configure_ipv6(net)
-        for number in (1, 2, 3):
-            nodes[f"h{number}"].pexec.assert_called_with(
-                [
-                    "ip",
-                    "-6",
-                    "addr",
-                    "replace",
-                    f"2001:db8:{number}::1/64",
-                    "dev",
-                    f"h{number}-eth0",
-                ]
-            )
-        nodes["h1"].pexec.return_value = ("", "denied", 1)
-        with self.assertRaises(RuntimeError):
-            topology.configure_ipv6(net)
-        with self.assertRaises(RuntimeError):
-            topology.configure_test_interfaces(net)
+    def test_p4net_links_keep_ports_and_configure_ipv6_only_for_cli(self):
+        for interactive in (False, True):
+            with self.subTest(interactive=interactive):
+                topo = topology.build_topology(interactive=interactive)
+                topo.validate()
+                switch = topo.switches["s1"]
+                self.assertEqual(
+                    (switch.device_id, switch.grpc_port, switch.thrift_port),
+                    (1, 9559, 9090),
+                )
+                self.assertEqual(
+                    {
+                        name: (host.ip, host.ip6, host.mac)
+                        for name, host in topo.hosts.items()
+                    },
+                    {
+                        f"h{i}": (
+                            None,
+                            f"2001:db8:{i}::1/64" if interactive else None,
+                            f"00:00:00:00:00:0{i}",
+                        )
+                        for i in (1, 2, 3)
+                    },
+                )
+                self.assertEqual(
+                    {
+                        (link.a.node, link.a.iface_name, link.b.node, link.b.port)
+                        for link in topo.links
+                    },
+                    {(f"h{i}", f"h{i}-eth0", "s1", i) for i in (1, 2, 3)},
+                )
 
     def test_sender_rejects_bad_manifests_and_partial_sends(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(

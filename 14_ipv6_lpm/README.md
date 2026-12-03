@@ -4,7 +4,7 @@
 
 ## 拓扑与路由
 
-三个主机分别连接交换机的端口 1、2、3：
+P4Net 拓扑将三个主机分别连到交换机的端口 1、2、3：
 
 ```text
 h1 (port 1) -- s1 -- (port 2) h2
@@ -57,16 +57,18 @@ IPv6 基本头没有校验和。源、目的 IPv6 地址和传输层内容保持
 
 三个主机同时抓取入向报文，测试逐字节核对每个出口的全部预期帧。少包、重复、错出口、丢弃报文泄漏，或 MAC、跳数、负载被意外改动都会失败。
 
-自动测试使用带随机标记的网关 MAC，并关闭本次拓扑接口的内核 IPv6，避免邻居发现和内核响应干扰。原始以太帧仍由 P4 完整处理。发送和抓包进程必须成功退出并返回有效结果，超时或控制器提前退出会使测试失败。结束时清理本次进程和网络。
+自动测试使用带随机标记的网关 MAC，并由 P4Net 在创建链路时关闭内核 IPv6，避免邻居发现和内核响应干扰。原始以太帧由 P4 完整处理。发送和抓包进程必须成功退出并返回有效结果，超时或控制器提前退出会使测试失败。结束时清理本次进程和网络。
 
 ## 运行
+
+首次运行时按[快速开始](../README.md#快速开始)在仓库根目录安装 P4Net，再到本目录运行。
 
 ```bash
 sudo ./run.sh
 sudo ./run.sh cli
 ```
 
-CLI 中配置上述 IPv6 地址。跨网段探测使用原始以太帧，并指定网关 MAC `00:00:00:00:0a:01`。本案例演示静态路由，邻居发现与 ICMP 错误生成需要另行实现。
+P4Net 在交互模式启动时配置表列 IPv6 地址，并等待地址可用。可用 `h1 cmd ip -6 addr show dev h1-eth0` 查看配置。跨网段探测使用原始以太帧，并指定网关 MAC `00:00:00:00:0a:01`。本案例演示静态路由，邻居发现与 ICMP 错误生成需要另行实现。
 
 默认测试输出：
 
@@ -79,7 +81,7 @@ SUCCESS: IPv6 longest-prefix routing and complete frames validated
 在仓库根目录运行回归测试：
 
 ```bash
-/usr/bin/python3 -m unittest discover -s tests -p test_ipv6_lpm.py -v
+venv/bin/python -m unittest discover -s tests -p test_ipv6_lpm.py -v
 go test ./14_ipv6_lpm/controller
 ```
 
