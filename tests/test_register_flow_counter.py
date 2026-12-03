@@ -346,12 +346,23 @@ class RegisterProcessTests(unittest.TestCase):
         net, ctrl, child = Mock(), Mock(), Mock()
         ctrl.proc.poll.return_value = None
         child.poll.return_value = None
-        net.get.return_value.popen.side_effect = [child, OSError("launch failed")]
-        with patch.object(topology, "thrift_register_dump", return_value=[0] * 1024):
-            with self.assertRaises(OSError):
-                topology.run_batch(net, ctrl, 9090, PREFIX, [])
+        hosts = {name: Mock(interfaces={f"{name}-eth0": None}) for name in ("h1", "h2")}
+        net.host.side_effect = hosts.__getitem__
+        with patch.object(
+            topology, "thrift_register_dump", return_value=[0] * 1024
+        ), patch.object(
+            topology, "start_host_probe", side_effect=[child, OSError("launch failed")]
+        ) as start, self.assertRaisesRegex(
+            OSError, "launch failed"
+        ):
+            topology.run_batch(net, ctrl, 9090, PREFIX, [])
+        self.assertEqual(start.call_count, 2)
+        for name, call in zip(hosts, start.call_args_list, strict=True):
+            host, command = call.args
+            self.assertIs(host, hosts[name])
+            self.assertEqual(command[2:5], ["receive", "--iface", f"{name}-eth0"])
         child.terminate.assert_called_once()
-        child.wait.assert_called_once()
+        child.wait.assert_called_once_with(timeout=1)
         child.stdout.close.assert_called_once()
         child.stderr.close.assert_called_once()
 
@@ -368,34 +379,75 @@ class RegisterProcessTests(unittest.TestCase):
         ctrl.proc.poll.return_value = 1
         with patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(topology.run_test(net, ctrl, 9090), 1)
-        net.get.assert_not_called()
+        net.host.assert_not_called()
         ctrl.proc.poll.return_value = None
-        with patch.object(topology, "configure_test_interfaces"), patch.object(
+        with patch.object(
             topology, "seed_register", side_effect=RuntimeError("write failed")
         ), patch("sys.stdout", new=io.StringIO()):
             self.assertEqual(topology.run_test(net, ctrl, 9090), 1)
 
-    def test_interface_configuration_is_checked_and_local_to_case_interfaces(self):
-        net = Mock()
-        nodes = {}
-        for name in ("h1", "h2", "s1"):
-            node = Mock()
-            node.intfList.return_value = []
-            for iface in ("lo", f"{name}-eth0"):
-                intf = Mock()
-                intf.name = iface
-                node.intfList.return_value.append(intf)
-            node.pexec.return_value = ("", "", 0)
-            nodes[name] = node
-        net.get.side_effect = nodes.__getitem__
-        topology.configure_test_interfaces(net)
-        for name, node in nodes.items():
-            node.pexec.assert_called_once_with(
-                ["sysctl", "-q", "-w", f"net.ipv6.conf.{name}-eth0.disable_ipv6=1"]
-            )
-        nodes["h1"].pexec.return_value = ("", "denied", 1)
-        with self.assertRaises(RuntimeError):
-            topology.configure_test_interfaces(net)
+    def test_p4net_links_keep_the_ipv4_hosts_and_forwarding_ports(self):
+        topo = topology.build_topology()
+        topo.validate()
+        switch = topo.switches["s1"]
+        self.assertEqual(
+            (switch.device_id, switch.grpc_port, switch.thrift_port), (1, 9559, 9090)
+        )
+        self.assertEqual(
+            {name: (host.ip, host.mac, host.ip6) for name, host in topo.hosts.items()},
+            {
+                "h1": ("10.0.0.1/24", "00:00:00:00:00:01", None),
+                "h2": ("10.0.0.2/24", "00:00:00:00:00:02", None),
+            },
+        )
+        self.assertEqual(
+            {
+                (link.a.node, link.a.iface_name, link.b.node, link.b.port)
+                for link in topo.links
+            },
+            {("h1", "h1-eth0", "s1", 1), ("h2", "h2-eth0", "s1", 2)},
+        )
+
+    def test_main_uses_running_switch_addresses(self):
+        args = [
+            "topology.py",
+            "--p4info",
+            "info",
+            "--config",
+            "config",
+            "--controller",
+            "controller",
+            "--run-test",
+        ]
+        runtime = Mock()
+        runtime.net.switch.return_value.bmv2 = Mock(
+            grpc_address="127.0.0.1:19559", thrift_port=19090
+        )
+        controller = runtime.start_controller.return_value
+        with patch.object(topology.sys, "argv", args), patch.object(
+            topology, "P4NetRuntime"
+        ) as lifecycle, patch.object(
+            topology, "run_test", return_value=0
+        ) as run, patch(
+            "sys.stdout", new=io.StringIO()
+        ):
+            lifecycle.return_value.__enter__.return_value = runtime
+            with self.assertRaises(SystemExit) as caught:
+                topology.main()
+        self.assertEqual(caught.exception.code, 0)
+        runtime.start_controller.assert_called_once_with(
+            [
+                "controller",
+                "-addr",
+                "127.0.0.1:19559",
+                "-p4info",
+                "info",
+                "-config",
+                "config",
+            ],
+            interactive=True,
+        )
+        run.assert_called_once_with(runtime.net, controller, 19090)
 
     def test_sender_rejects_bad_manifests_and_partial_writes(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(

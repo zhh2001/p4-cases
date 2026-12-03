@@ -10,7 +10,7 @@ Case 08 的 counter 由 extern 维护包数和字节数。本案例由 P4 程序
 h1 (port 1) -- s1 -- (port 2) h2
 ```
 
-h1 和 h2 的地址为 `10.0.0.1/24` 和 `10.0.0.2/24`，MAC 分别为 `00:00:00:00:00:01` 和 `00:00:00:00:00:02`。交换机将端口 1 和端口 2 的报文交叉转发，保留 MAC、TTL、校验和、Options 和负载。
+P4Net 主机 h1 和 h2 的地址为 `10.0.0.1/24` 和 `10.0.0.2/24`，MAC 分别为 `00:00:00:00:00:01` 和 `00:00:00:00:00:02`。本案例链路关闭 IPv6。交换机将端口 1 和端口 2 的报文交叉转发，保留 MAC、TTL、校验和、Options 和负载。
 
 本案例做二层转发，TTL 为 0 或 1 的合法 IPv4 报文也保持原样。ARP、非 IPv4 报文及其他 IP 协议可以转发，但不增加 UDP 流计数。
 
@@ -73,12 +73,14 @@ P4Runtime 的逐项写入错误可以封装在 `Unknown` 状态中，控制器�
 
 ## 运行
 
+首次运行时按[快速开始](../README.md#快速开始)在仓库根目录安装 P4Net，再到本目录运行。
+
 ```bash
 sudo ./run.sh
 sudo ./run.sh cli
 ```
 
-Mininet CLI 中可以运行 `pingall`，两个主机应互通。在另一终端启动 Thrift CLI：
+在 P4Net 交互环境中运行 `pingall` 可以检查主机互通。在另一终端用以下命令打开 Thrift CLI。
 
 ```bash
 simple_switch_CLI --thrift-port 9090
@@ -102,10 +104,10 @@ wraparound: sent=32 forwarded=32 dropped=0 counted=32
 SUCCESS: 216 frames preserve forwarding and exact register deltas
 ```
 
-在仓库根目录运行相关回归测试：
+在仓库根目录运行相关回归测试。
 
 ```bash
-/usr/bin/python3 -m unittest discover -s tests -p test_register_flow_counter.py -v
+venv/bin/python -m unittest discover -s tests -p test_register_flow_counter.py -v
 go test -race ./12_register_flow_counter/controller
 ```
 
