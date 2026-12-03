@@ -1,6 +1,7 @@
 """Verify clone correlation and reject false success from background traffic."""
 
 import importlib.util
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -131,6 +132,71 @@ class CorrelationTests(unittest.TestCase):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_p4net_host_links_leave_port_510_for_packet_in(self):
+        topo = topology.build_topology()
+        topo.validate()
+        switch = topo.switches["s1"]
+        self.assertEqual(
+            (switch.device_id, switch.grpc_port, switch.thrift_port, switch.cpu_port),
+            (1, 9559, 9090, 510),
+        )
+        self.assertEqual(
+            {name: (host.ip, host.mac) for name, host in topo.hosts.items()},
+            {"h1": ("10.0.0.1/24", SRC), "h2": ("10.0.0.2/24", DST)},
+        )
+        self.assertEqual(
+            {
+                (link.a.node, link.a.iface_name, link.b.node, link.b.port)
+                for link in topo.links
+            },
+            {("h1", "h1-eth0", "s1", 1), ("h2", "h2-eth0", "s1", 2)},
+        )
+
+    def test_direction_uses_configured_macs_and_waits_for_capture(self):
+        sender = Mock(descriptor=Mock(mac=SRC), interfaces={"h1-eth0": None})
+        receiver = Mock(descriptor=Mock(mac=DST), interfaces={"h2-eth0": None})
+        net, ctrl = Mock(), Mock()
+        net.host.side_effect = {"h1": sender, "h2": receiver}.__getitem__
+        ctrl.proc.poll.return_value = None
+        ctrl.lines_for.return_value = iter(packet_line(frame) for frame in frames())
+        frame_hex = [frame.hex() for frame in frames()]
+        rx, tx = Mock(returncode=0), Mock(returncode=0)
+        rx.poll.return_value = tx.poll.return_value = 0
+        rx.communicate.return_value = (json.dumps({"frames": frame_hex}), "")
+        tx.communicate.return_value = (
+            json.dumps({"sent": 10, "frames": frame_hex}),
+            "",
+        )
+        ready = None
+
+        def launch(host, command):
+            nonlocal ready
+            if command[2] == "receive":
+                self.assertIs(host, receiver)
+                self.assertEqual(command[3:7], ["--iface", "h2-eth0", "--token", TOKEN])
+                ready = Path(command[command.index("--ready") + 1])
+                ready.write_text("ready\n")
+                return rx
+            self.assertIs(host, sender)
+            self.assertEqual(
+                command[2:9], ["send", "--iface", "h1-eth0", "--src", SRC, "--dst", DST]
+            )
+            self.assertEqual(ready.read_text(), "ready\n")
+            return tx
+
+        with patch.object(
+            topology.uuid, "uuid4", return_value=Mock(hex=TOKEN)
+        ), patch.object(
+            topology, "start_host_probe", side_effect=launch
+        ) as start, patch(
+            "builtins.print"
+        ):
+            topology.check_direction(net, ctrl, "h1", "h2")
+        self.assertEqual(start.call_count, 2)
+        for child in (rx, tx):
+            child.stdout.close.assert_called_once()
+            child.stderr.close.assert_called_once()
+
     def test_sender_confirmations_require_unique_frames_and_headers(self):
         expected = frames()
         valid = {"sent": 10, "frames": [frame.hex() for frame in expected]}

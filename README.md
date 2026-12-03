@@ -4,7 +4,7 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Go Reference](https://pkg.go.dev/badge/github.com/zhh2001/p4runtime-go-controller.svg)](https://pkg.go.dev/github.com/zhh2001/p4runtime-go-controller)
 
-14 个基于 P4_16 和 P4Runtime 的教学案例。每个案例包含 P4 数据面、Go 控制器、网络拓扑、自动验证脚本和中文说明。Case 01~12 使用 P4Net，Case 13~14 使用 Mininet。
+14 个基于 P4_16 和 P4Runtime 的教学案例。每个案例包含 P4 数据面、Go 控制器、网络拓扑、自动验证脚本和中文说明。Case 01~13 使用 P4Net，Case 14 使用 Mininet。
 
 ## 学习路径
 
@@ -31,8 +31,8 @@
 
 | 组件       | 要求与安装参考                                                                                                                                                                                                                                                      |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P4Net      | Case 01~12 通过 `requirements.txt` 安装，系统工具见 [安装说明](https://zhh2001.github.io/p4net/getting-started/installation/)                                                                                                                                       |
-| Mininet    | Case 13~14 使用 Ubuntu 的 `mininet` 软件包和系统 Python                                                                                                                                                                                                             |
+| P4Net      | Case 01~13 通过 `requirements.txt` 安装，系统工具见 [安装说明](https://zhh2001.github.io/p4net/getting-started/installation/)                                                                                                                                       |
+| Mininet    | Case 14 使用 Ubuntu 的 `mininet` 软件包和系统 Python                                                                                                                                                                                                                |
 | Python     | 使用 `/usr/bin/python3` 创建虚拟环境，报文探针使用标准库原始套接字                                                                                                                                                                                                  |
 | P4C        | 支持 BMv2、v1model 和 P4_16，见 [官方安装说明](https://github.com/p4lang/p4c/blob/main/README.md)                                                                                                                                                                   |
 | BMv2       | 需要支持 Thrift 的 `simple_switch_grpc` 和工具 `simple_switch_CLI`，见 [BMv2 安装说明](https://github.com/p4lang/behavioral-model/blob/main/README.md)及 [gRPC 目标说明](https://github.com/p4lang/behavioral-model/blob/main/targets/simple_switch_grpc/README.md) |
@@ -44,7 +44,7 @@ sudo apt-get update
 sudo apt-get install -y python3-venv iproute2 iputils-ping procps shellcheck
 ```
 
-运行 Case 13~14 或执行全仓 Python 回归测试时，再安装 `mininet`。
+运行 Case 14 或执行全仓 Python 回归测试时，再安装 `mininet`。
 
 P4C 和 BMv2 的软件源配置见上游说明。Go 依赖由根目录的 `go.mod` 和 `go.sum` 固定，构建控制器时自动下载。
 

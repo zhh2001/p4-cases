@@ -2,7 +2,7 @@
 
 本案例将 `h1` 和 `h2` 之间的报文正常转发，同时复制一份发送到 CPU 端口。BMv2 将 CPU 端口的报文送入 P4Runtime 的 `PacketIn` 通道，控制器通过 `OnPacketIn` 接收。
 
-拓扑使用交换机端口 1 和 2 连接主机，CPU 端口为 510，clone session ID 为 99。
+P4Net 拓扑使用交换机端口 1 和 2 连接主机，预留 CPU 端口 510，clone session ID 为 99。
 
 ## 数据面
 
@@ -65,6 +65,8 @@ preW.InsertCloneSession(ctx, pre.CloneSession{
 
 ## 运行和验证
 
+首次运行时按[快速开始](../README.md#快速开始)在仓库根目录安装 P4Net。
+
 ```bash
 cd 13_clone_to_cpu
 sudo ./run.sh
@@ -84,7 +86,7 @@ sudo ./run.sh
 
 捕获进程会先确认套接字已准备好，随后才启动发送。子进程错误、超时、缺包、重复副本或错误入端口都会使测试失败。退出时回收本轮收发进程。
 
-控制器也会收到 ARP、IPv6 等后台报文。自动测试只核对带本轮标识的报文，不使用所有 PacketIn 的累计数量作为通过条件。
+控制器也会收到 ARP 等后台报文。自动测试只核对带本轮标识的 PacketIn。
 
 关键输出如下：
 
@@ -98,17 +100,19 @@ SUCCESS: every test frame was forwarded and cloned with its ingress port
 
 控制器的逐包日志可能穿插其中。退出时显示的有效 PacketIn 总数包含后台流量，可以大于 20。
 
-进入交互模式：
+使用以下命令打开 P4Net 交互环境。
 
 ```bash
 sudo ./run.sh cli
 ```
 
-无需启动交换机的回归测试在仓库根目录运行：
+在交互环境中运行 `pingall`，可同时观察主机互通和控制器的 PacketIn 日志。
+
+无需启动交换机的回归测试在仓库根目录运行。
 
 ```bash
 go test ./13_clone_to_cpu/controller
-/usr/bin/python3 -m unittest discover -s tests -p test_clone_to_cpu.py -v
+venv/bin/python -m unittest discover -s tests -p test_clone_to_cpu.py -v
 ```
 
 ## 与 Case 05 的区别
